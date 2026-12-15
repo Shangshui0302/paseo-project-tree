@@ -61,10 +61,8 @@ import { subscribeUiCommand } from "./uiEvents";
 import {
   type DragPayload,
   getPressAnchorPoint,
-  getWebContextMenuProps,
-  getWebDragProps,
-  getWebDropProps,
   type MenuAnchorPoint,
+  useWebInteractiveRef,
 } from "./web";
 
 const ScaleContext = createContext(1);
@@ -299,43 +297,42 @@ function WorkspaceRow({
   const workspace = useWorkspace(reference);
   const isActive = view.active.workspace?.key === reference.key;
 
+  const title = workspace ? (workspace.title ?? workspace.name) : "";
+  const rowRef = useWebInteractiveRef({
+    getContainer,
+    onContextMenu: workspace ? (point) => onOpenMenu(workspace, point) : undefined,
+    drag:
+      drag && workspace
+        ? {
+            payload: {
+              kind: "workspace",
+              workspaceKey: workspace.ref.key,
+              workspaceId: workspace.id,
+              hostId: workspace.hostId,
+              originProjectKey: workspace.project.key,
+              title,
+              isPinned: Boolean(workspace.pinnedAt),
+            },
+            onDragStart: drag.startDrag,
+            onDragEnd: drag.endDrag,
+          }
+        : undefined,
+  });
+
   if (!workspace) return null;
 
-  const title = workspace.title ?? workspace.name;
   const dotColor = getIndicatorColor(workspace.indicator, view.theme);
   const relativeTime = formatRelativeTime(workspace.lastPromptAt ?? workspace.createdAt);
   const subtitle = showProjectName
     ? [workspace.projectDisplayName, workspace.indicatorLabel].filter(Boolean).join(" · ")
     : workspace.indicatorLabel;
 
-  const contextProps = getWebContextMenuProps(
-    (point) => onOpenMenu(workspace, point),
-    getContainer,
-  );
-  const dragProps = drag
-    ? getWebDragProps(
-        {
-          kind: "workspace",
-          workspaceKey: workspace.ref.key,
-          workspaceId: workspace.id,
-          hostId: workspace.hostId,
-          originProjectKey: workspace.project.key,
-          title,
-          isPinned: Boolean(workspace.pinnedAt),
-        },
-        {
-          onDragStart: drag.startDrag,
-          onDragEnd: drag.endDrag,
-        },
-      )
-    : {};
   const isDraggingSelf =
     drag?.dragging?.kind === "workspace" && drag.dragging.workspaceKey === workspace.ref.key;
 
   return (
     <View
-      {...contextProps}
-      {...dragProps}
+      ref={rowRef as never}
       style={{
         minHeight: s(32),
         paddingLeft: showProjectName ? 12 : 12 + depth * 14 + 16,
@@ -490,36 +487,34 @@ function ProjectNodeView({
 
   const hasNestedContent = children.length > 0 || workspaces.length > 0;
   const stats = statsMap.get(projectKey);
-  const contextProps = getWebContextMenuProps(
-    (point) => onOpenProjectMenu(project, point),
+  const dropTargetId = `proj:${projectKey}`;
+  const rowRef = useWebInteractiveRef({
     getContainer,
-  );
-  const dragProps = drag
-    ? getWebDragProps(
-        {
-          kind: "project",
-          projectKey,
-          projectId: project.ref.id,
-          hostId: project.hostId,
-          displayName: project.displayName,
-        },
-        {
+    onContextMenu: (point) => onOpenProjectMenu(project, point),
+    drag: drag
+      ? {
+          payload: {
+            kind: "project",
+            projectKey,
+            projectId: project.ref.id,
+            hostId: project.hostId,
+            displayName: project.displayName,
+          },
           onDragStart: drag.startDrag,
           onDragEnd: drag.endDrag,
-        },
-      )
-    : {};
-  const dropTargetId = `proj:${projectKey}`;
-  const dropProps = drag
-    ? getWebDropProps({
-        canDrop: () => drag.canDropOnProject(project),
-        onDragOver: () => drag.setHoverTarget(dropTargetId),
-        onDragLeave: () => {
-          if (drag.dropTargetId === dropTargetId) drag.setHoverTarget(null);
-        },
-        onDrop: (payload) => drag.dropOnProject(project, payload),
-      })
-    : {};
+        }
+      : undefined,
+    drop: drag
+      ? {
+          canDrop: () => drag.canDropOnProject(project),
+          onDragOver: () => drag.setHoverTarget(dropTargetId),
+          onDragLeave: () => {
+            if (drag.dropTargetId === dropTargetId) drag.setHoverTarget(null);
+          },
+          onDrop: (payload) => drag.dropOnProject(project, payload),
+        }
+      : undefined,
+  });
   const isDraggingSelf =
     drag?.dragging?.kind === "project" && drag.dragging.projectKey === projectKey;
   const isDropOver = drag?.dropTargetId === dropTargetId;
@@ -527,9 +522,7 @@ function ProjectNodeView({
   return (
     <View>
       <View
-        {...contextProps}
-        {...dragProps}
-        {...dropProps}
+        ref={rowRef as never}
         style={{
           minHeight: s(32),
           paddingLeft: 8 + depth * 14,
@@ -728,28 +721,27 @@ function GroupNodeView({
   const isCollapsed = !forceExpand && collapsedSet.has(groupNode.key);
   const isFocused = focusedKey === groupNode.key;
   const stats = statsMap.get(groupNode.key);
-  const contextProps = getWebContextMenuProps(
-    (point) => onOpenGroupMenu(groupNode.group, point),
-    getContainer,
-  );
   const dropTargetId = `grp:${groupNode.group.id}`;
-  const dropProps = drag
-    ? getWebDropProps({
-        canDrop: () => drag.canDropOnGroup(groupNode.group.id),
-        onDragOver: () => drag.setHoverTarget(dropTargetId),
-        onDragLeave: () => {
-          if (drag.dropTargetId === dropTargetId) drag.setHoverTarget(null);
-        },
-        onDrop: (payload) => drag.dropOnGroup(groupNode.group, payload),
-      })
-    : {};
+  const rowRef = useWebInteractiveRef({
+    getContainer,
+    onContextMenu: (point) => onOpenGroupMenu(groupNode.group, point),
+    drop: drag
+      ? {
+          canDrop: () => drag.canDropOnGroup(groupNode.group.id),
+          onDragOver: () => drag.setHoverTarget(dropTargetId),
+          onDragLeave: () => {
+            if (drag.dropTargetId === dropTargetId) drag.setHoverTarget(null);
+          },
+          onDrop: (payload) => drag.dropOnGroup(groupNode.group, payload),
+        }
+      : undefined,
+  });
   const isDropOver = drag?.dropTargetId === dropTargetId;
 
   return (
     <View style={{ paddingBottom: 2 }}>
       <View
-        {...contextProps}
-        {...dropProps}
+        ref={rowRef as never}
         style={{
           minHeight: s(32),
           paddingLeft: 8,
@@ -909,31 +901,30 @@ function FlatProjectSection({
     orderBy: "name",
   });
 
+  const dropTargetId = `flat:${project.ref.key}`;
+  const rowRef = useWebInteractiveRef({
+    getContainer,
+    onContextMenu: (point) => onOpenProjectMenu(project, point),
+    drop: drag
+      ? {
+          canDrop: () => drag.dragging?.kind === "workspace" && drag.canDropOnProject(project),
+          onDragOver: () => drag.setHoverTarget(dropTargetId),
+          onDragLeave: () => {
+            if (drag.dropTargetId === dropTargetId) drag.setHoverTarget(null);
+          },
+          onDrop: (payload) => drag.dropOnProject(project, payload),
+        }
+      : undefined,
+  });
+  const isDropOver = drag?.dropTargetId === dropTargetId;
+
   if (onlyActive && workspaces.length === 0) return null;
   if (q && !projectMatches && workspaces.length === 0) return null;
-
-  const contextProps = getWebContextMenuProps(
-    (point) => onOpenProjectMenu(project, point),
-    getContainer,
-  );
-  const dropTargetId = `flat:${project.ref.key}`;
-  const dropProps = drag
-    ? getWebDropProps({
-        canDrop: () => drag.dragging?.kind === "workspace" && drag.canDropOnProject(project),
-        onDragOver: () => drag.setHoverTarget(dropTargetId),
-        onDragLeave: () => {
-          if (drag.dropTargetId === dropTargetId) drag.setHoverTarget(null);
-        },
-        onDrop: (payload) => drag.dropOnProject(project, payload),
-      })
-    : {};
-  const isDropOver = drag?.dropTargetId === dropTargetId;
 
   return (
     <View style={{ paddingBottom: 4 }}>
       <View
-        {...contextProps}
-        {...dropProps}
+        ref={rowRef as never}
         style={{
           minHeight: s(32),
           paddingLeft: 10,
@@ -1014,6 +1005,58 @@ function FlatProjectSection({
           </Text>
         </Pressable>
       ) : null}
+    </View>
+  );
+}
+
+function DropZonePill({
+  icon,
+  label,
+  active,
+  theme,
+  canDrop,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: {
+  icon: string;
+  label: string;
+  active: boolean;
+  theme: PluginSidebarViewProps["theme"];
+  canDrop: () => boolean;
+  onDragOver: () => void;
+  onDragLeave: () => void;
+  onDrop: (payload: DragPayload | null) => void;
+}) {
+  const zoneRef = useWebInteractiveRef({
+    drop: { canDrop, onDragOver, onDragLeave, onDrop },
+  });
+
+  return (
+    <View
+      ref={zoneRef as never}
+      style={{
+        flex: 1,
+        paddingHorizontal: 8,
+        paddingVertical: 6,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderStyle: "dashed",
+        borderColor: active ? theme.colors.accent : theme.colors.border,
+        backgroundColor: active ? theme.colors.surface2 : undefined,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 5,
+      }}
+    >
+      <Icon name={icon} size={13} color={theme.colors.accent} />
+      <Text
+        numberOfLines={1}
+        style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "500" }}
+      >
+        {label}
+      </Text>
     </View>
   );
 }
@@ -2168,164 +2211,92 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
             }}
           >
             {dragging.kind === "project" ? (
-              <View
-                {...getWebDropProps({
-                  canDrop: () => dragging.kind === "project",
-                  onDragOver: () => setDropTargetId("zone:root"),
-                  onDragLeave: () => {
-                    if (dropTargetId === "zone:root") setDropTargetId(null);
-                  },
-                  onDrop: (incoming) => {
+              <DropZonePill
+                icon="ArrowUpLeft"
+                label={t("sidebar.dropToRootHint")}
+                active={dropTargetId === "zone:root"}
+                theme={view.theme}
+                canDrop={() => dragging.kind === "project"}
+                onDragOver={() => setDropTargetId("zone:root")}
+                onDragLeave={() => {
+                  if (dropTargetId === "zone:root") setDropTargetId(null);
+                }}
+                onDrop={(incoming) => {
+                  const active = incoming ?? dragging;
+                  setDragging(null);
+                  setDropTargetId(null);
+                  if (!active || active.kind !== "project") return;
+                  void saveConfig((curr) => {
+                    const nextParents = { ...curr.parentByProjectId };
+                    if (curr.autoNestByPath) {
+                      nextParents[active.projectId] = null;
+                    } else {
+                      delete nextParents[active.projectId];
+                    }
+                    const nextGroups = { ...curr.groupByProjectId };
+                    delete nextGroups[active.projectId];
+                    return {
+                      ...curr,
+                      parentByProjectId: nextParents,
+                      groupByProjectId: nextGroups,
+                    };
+                  }).then(() => {
+                    toast.show(
+                      t("sidebar.toastDetachedToRoot", { name: active.displayName }),
+                      { variant: "info" },
+                    );
+                  });
+                }}
+              />
+            ) : (
+              <>
+                <DropZonePill
+                  icon="Pin"
+                  label={t("sidebar.dropToPinHint")}
+                  active={dropTargetId === "zone:pin"}
+                  theme={view.theme}
+                  canDrop={() => dragging.kind === "workspace"}
+                  onDragOver={() => setDropTargetId("zone:pin")}
+                  onDragLeave={() => {
+                    if (dropTargetId === "zone:pin") setDropTargetId(null);
+                  }}
+                  onDrop={(incoming) => {
                     const active = incoming ?? dragging;
                     setDragging(null);
                     setDropTargetId(null);
-                    if (!active || active.kind !== "project") return;
-                    void saveConfig((curr) => {
-                      const nextParents = { ...curr.parentByProjectId };
-                      if (curr.autoNestByPath) {
-                        nextParents[active.projectId] = null;
-                      } else {
-                        delete nextParents[active.projectId];
-                      }
-                      const nextGroups = { ...curr.groupByProjectId };
-                      delete nextGroups[active.projectId];
-                      return {
-                        ...curr,
-                        parentByProjectId: nextParents,
-                        groupByProjectId: nextGroups,
-                      };
-                    }).then(() => {
-                      toast.show(
-                        t("sidebar.toastDetachedToRoot", { name: active.displayName }),
-                        { variant: "info" },
-                      );
-                    });
-                  },
-                })}
-                style={{
-                  flex: 1,
-                  paddingHorizontal: 8,
-                  paddingVertical: 6,
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  borderStyle: "dashed",
-                  borderColor:
-                    dropTargetId === "zone:root"
-                      ? view.theme.colors.accent
-                      : view.theme.colors.border,
-                  backgroundColor:
-                    dropTargetId === "zone:root" ? view.theme.colors.surface2 : undefined,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 6,
-                }}
-              >
-                <Icon name="ArrowUpLeft" size={13} color={view.theme.colors.accent} />
-                <Text
-                  numberOfLines={1}
-                  style={{ color: view.theme.colors.foreground, fontSize: 11, fontWeight: "500" }}
-                >
-                  {t("sidebar.dropToRootHint")}
-                </Text>
-              </View>
-            ) : (
-              <>
-                <View
-                  {...getWebDropProps({
-                    canDrop: () => dragging.kind === "workspace",
-                    onDragOver: () => setDropTargetId("zone:pin"),
-                    onDragLeave: () => {
-                      if (dropTargetId === "zone:pin") setDropTargetId(null);
-                    },
-                    onDrop: (incoming) => {
+                    if (!active || active.kind !== "workspace") return;
+                    const ws = workspaceSnapshots.find((w) => w.id === active.workspaceId);
+                    if (!ws) return;
+                    void paseo.workspaces
+                      .ref(ws.ref)
+                      .setPinned(true)
+                      .then(() => {
+                        toast.show(t("workspaceModal.toastPinned"), { variant: "success" });
+                      });
+                  }}
+                />
+
+                {config.workspaceProjectIdByWorkspaceId[dragging.workspaceId] ? (
+                  <DropZonePill
+                    icon="ArrowUpLeft"
+                    label={t("sidebar.dropToResetWsHint")}
+                    active={dropTargetId === "zone:reset-ws"}
+                    theme={view.theme}
+                    canDrop={() => dragging.kind === "workspace"}
+                    onDragOver={() => setDropTargetId("zone:reset-ws")}
+                    onDragLeave={() => {
+                      if (dropTargetId === "zone:reset-ws") setDropTargetId(null);
+                    }}
+                    onDrop={(incoming) => {
                       const active = incoming ?? dragging;
                       setDragging(null);
                       setDropTargetId(null);
                       if (!active || active.kind !== "workspace") return;
                       const ws = workspaceSnapshots.find((w) => w.id === active.workspaceId);
                       if (!ws) return;
-                      void paseo.workspaces
-                        .ref(ws.ref)
-                        .setPinned(true)
-                        .then(() => {
-                          toast.show(t("workspaceModal.toastPinned"), { variant: "success" });
-                        });
-                    },
-                  })}
-                  style={{
-                    flex: 1,
-                    paddingHorizontal: 8,
-                    paddingVertical: 6,
-                    borderRadius: 6,
-                    borderWidth: 1,
-                    borderStyle: "dashed",
-                    borderColor:
-                      dropTargetId === "zone:pin"
-                        ? view.theme.colors.accent
-                        : view.theme.colors.border,
-                    backgroundColor:
-                      dropTargetId === "zone:pin" ? view.theme.colors.surface2 : undefined,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 4,
-                  }}
-                >
-                  <Icon name="Pin" size={12} color={view.theme.colors.accent} />
-                  <Text
-                    numberOfLines={1}
-                    style={{ color: view.theme.colors.foreground, fontSize: 11 }}
-                  >
-                    {t("sidebar.dropToPinHint")}
-                  </Text>
-                </View>
-
-                {config.workspaceProjectIdByWorkspaceId[dragging.workspaceId] ? (
-                  <View
-                    {...getWebDropProps({
-                      canDrop: () => dragging.kind === "workspace",
-                      onDragOver: () => setDropTargetId("zone:reset-ws"),
-                      onDragLeave: () => {
-                        if (dropTargetId === "zone:reset-ws") setDropTargetId(null);
-                      },
-                      onDrop: (incoming) => {
-                        const active = incoming ?? dragging;
-                        setDragging(null);
-                        setDropTargetId(null);
-                        if (!active || active.kind !== "workspace") return;
-                        const ws = workspaceSnapshots.find((w) => w.id === active.workspaceId);
-                        if (!ws) return;
-                        void handleResetWorkspaceProject(ws);
-                      },
-                    })}
-                    style={{
-                      flex: 1,
-                      paddingHorizontal: 8,
-                      paddingVertical: 6,
-                      borderRadius: 6,
-                      borderWidth: 1,
-                      borderStyle: "dashed",
-                      borderColor:
-                        dropTargetId === "zone:reset-ws"
-                          ? view.theme.colors.accent
-                          : view.theme.colors.border,
-                      backgroundColor:
-                        dropTargetId === "zone:reset-ws" ? view.theme.colors.surface2 : undefined,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 4,
+                      void handleResetWorkspaceProject(ws);
                     }}
-                  >
-                    <Icon name="ArrowUpLeft" size={12} color={view.theme.colors.accent} />
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: view.theme.colors.foreground, fontSize: 11 }}
-                    >
-                      {t("sidebar.dropToResetWsHint")}
-                    </Text>
-                  </View>
+                  />
                 ) : null}
               </>
             )}
