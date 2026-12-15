@@ -21,6 +21,7 @@ import { copyText, Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugi
 import {
   createContext,
   memo,
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
@@ -43,9 +44,18 @@ import {
 } from "../shared/settings";
 import { GroupModal, RenameModal } from "./ActionModals";
 import { type ContextMenuEntry, FloatingContextMenu } from "./ContextMenu";
+import {
+  DragHandle,
+  DragIndicator,
+  DragReorderProvider,
+  useDragActiveKey,
+  useDragRow,
+  useDragSlot,
+} from "./DragReorder";
 import { messages } from "./i18n";
 import { ManageSubprojectModal } from "./ManageSubprojectModal";
 import {
+  applyKeyOrder,
   buildProjectTree,
   computeSubtreeStats,
   filterProjectNodes,
@@ -54,6 +64,8 @@ import {
   type GroupTreeNode,
   isActiveWorkspace,
   makeGroupKey,
+  makeProjectScopeKey,
+  makeWorkspaceScopeKey,
   type ProjectTreeNode,
   resolveWorkspaceEffectiveProjectKey,
   reuseUnchangedEntries,
@@ -290,6 +302,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   view,
   depth,
   showProjectName = false,
+  dragScope,
   getContainer,
   onOpenMenu,
   onHoverWorkspace,
@@ -299,6 +312,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   view: PluginSidebarViewProps;
   depth: number;
   showProjectName?: boolean;
+  dragScope?: string | null;
   getContainer: () => unknown;
   onOpenMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
   onHoverWorkspace: (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => void;
@@ -307,6 +321,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   const { t } = useTranslation(messages);
   const s = useScaled();
   const isActive = view.active.workspace?.key === workspace.ref.key;
+  const drag = useDragRow(dragScope ?? null, workspace.ref.key);
 
   const rowRef = useWebRowInteractionsRef({
     onContextMenu: (point) => onOpenMenu(workspace, point),
@@ -325,6 +340,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   return (
     <View
       ref={rowRef as never}
+      onLayout={drag?.onLayout}
       style={{
         minHeight: s(32),
         paddingLeft: showProjectName ? 12 : 12 + depth * 14 + 16,
@@ -336,6 +352,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
         borderRadius: 6,
         marginHorizontal: 4,
         backgroundColor: isActive ? view.theme.colors.surface2 : undefined,
+        opacity: drag?.dragging ? 0.4 : 1,
       }}
     >
       <Pressable
@@ -400,6 +417,12 @@ const WorkspaceRow = memo(function WorkspaceRow({
         ) : null}
       </Pressable>
 
+      {drag ? (
+        <DragHandle binding={drag}>
+          <Icon name="GripVertical" size={s(14)} color={view.theme.colors.foregroundMuted} />
+        </DragHandle>
+      ) : null}
+
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("sidebar.a11yManageWorkspace", { title })}
@@ -420,6 +443,7 @@ interface ProjectNodeViewProps {
   forceExpand: boolean;
   focusedKey: string | null;
   showNewWorkspaceHint: boolean;
+  dragScope?: string | null;
   workspacesByProjectKey: ReadonlyMap<string, readonly PluginWorkspaceSnapshot[]>;
   statsMap: ReadonlyMap<string, SubtreeStats>;
   getContainer: () => unknown;
@@ -439,6 +463,7 @@ const ProjectNodeView = memo(function ProjectNodeView({
   forceExpand,
   focusedKey,
   showNewWorkspaceHint,
+  dragScope,
   workspacesByProjectKey,
   statsMap,
   getContainer,
@@ -458,6 +483,12 @@ const ProjectNodeView = memo(function ProjectNodeView({
   const workspaces = workspacesByProjectKey.get(projectKey) ?? EMPTY_WORKSPACES;
   const hasNestedContent = children.length > 0 || workspaces.length > 0;
   const stats = statsMap.get(projectKey);
+  const drag = useDragRow(dragScope ?? null, projectKey);
+  const childScope = makeProjectScopeKey(projectKey);
+  const workspaceScope = makeWorkspaceScopeKey(projectKey);
+  const childSlot = useDragSlot(childScope);
+  const workspaceSlot = useDragSlot(workspaceScope);
+  const activeKey = useDragActiveKey();
   const rowRef = useWebRowInteractionsRef({
     onContextMenu: (point) => onOpenProjectMenu(project, point),
     onHoverStart: (rect) => onHoverProject(project, rect),
@@ -469,6 +500,7 @@ const ProjectNodeView = memo(function ProjectNodeView({
     <View>
       <View
         ref={rowRef as never}
+        onLayout={drag?.onLayout}
         style={{
           minHeight: s(32),
           paddingLeft: 8 + depth * 14,
@@ -480,6 +512,7 @@ const ProjectNodeView = memo(function ProjectNodeView({
           borderRadius: 6,
           marginHorizontal: 4,
           backgroundColor: isFocused ? view.theme.colors.surface2 : undefined,
+          opacity: drag?.dragging ? 0.4 : 1,
         }}
       >
         <Pressable
@@ -522,6 +555,16 @@ const ProjectNodeView = memo(function ProjectNodeView({
         <SubtreeStatusBadges stats={stats} isCollapsed={isCollapsed} theme={view.theme} />
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 1 }}>
+          {drag ? (
+            <DragHandle binding={drag}>
+              <Icon
+                name="GripVertical"
+                size={s(14)}
+                color={view.theme.colors.foregroundMuted}
+              />
+            </DragHandle>
+          ) : null}
+
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("sidebar.a11yNewWorkspaceIn", { name: project.displayName })}
@@ -555,40 +598,77 @@ const ProjectNodeView = memo(function ProjectNodeView({
           }
         >
           <View style={depth > 0 ? { marginLeft: -(14 + depth * 14) } : undefined}>
-            {workspaces.map((workspace) => (
-              <WorkspaceRow
-                key={workspace.ref.key}
-                workspace={workspace}
-                view={view}
-                depth={depth}
-                getContainer={getContainer}
-                onOpenMenu={onOpenWorkspaceMenu}
-                onHoverWorkspace={onHoverWorkspace}
-                onHoverEnd={onHoverEnd}
-              />
-            ))}
+            {(() => {
+              const nodes: ReactNode[] = [];
+              let gap = 0;
+              for (const workspace of workspaces) {
+                const isDragged = workspace.ref.key === activeKey;
+                if (!isDragged && workspaceSlot !== null && gap === workspaceSlot) {
+                  nodes.push(
+                    <DragIndicator key={`ws-gap-${gap}`} color={view.theme.colors.accent} />,
+                  );
+                }
+                if (!isDragged) gap += 1;
+                nodes.push(
+                  <WorkspaceRow
+                    key={workspace.ref.key}
+                    workspace={workspace}
+                    view={view}
+                    depth={depth}
+                    dragScope={workspaceScope}
+                    getContainer={getContainer}
+                    onOpenMenu={onOpenWorkspaceMenu}
+                    onHoverWorkspace={onHoverWorkspace}
+                    onHoverEnd={onHoverEnd}
+                  />,
+                );
+              }
+              if (workspaceSlot !== null && gap === workspaceSlot) {
+                nodes.push(<DragIndicator key="ws-gap-end" color={view.theme.colors.accent} />);
+              }
+              return nodes;
+            })()}
 
-            {children.map((childNode) => (
-              <ProjectNodeView
-                key={childNode.project.ref.key}
-                node={childNode}
-                depth={depth + 1}
-                view={view}
-                collapsedSet={collapsedSet}
-                forceExpand={forceExpand}
-                focusedKey={focusedKey}
-                showNewWorkspaceHint={showNewWorkspaceHint}
-                workspacesByProjectKey={workspacesByProjectKey}
-                statsMap={statsMap}
-                getContainer={getContainer}
-                onToggleCollapse={onToggleCollapse}
-                onOpenProjectMenu={onOpenProjectMenu}
-                onOpenWorkspaceMenu={onOpenWorkspaceMenu}
-                onHoverProject={onHoverProject}
-                onHoverWorkspace={onHoverWorkspace}
-                onHoverEnd={onHoverEnd}
-              />
-            ))}
+            {(() => {
+              const nodes: ReactNode[] = [];
+              let gap = 0;
+              for (const childNode of children) {
+                const childKey = childNode.project.ref.key;
+                const isDragged = childKey === activeKey;
+                if (!isDragged && childSlot !== null && gap === childSlot) {
+                  nodes.push(
+                    <DragIndicator key={`project-gap-${gap}`} color={view.theme.colors.accent} />,
+                  );
+                }
+                if (!isDragged) gap += 1;
+                nodes.push(
+                  <ProjectNodeView
+                    key={childKey}
+                    node={childNode}
+                    depth={depth + 1}
+                    view={view}
+                    collapsedSet={collapsedSet}
+                    forceExpand={forceExpand}
+                    focusedKey={focusedKey}
+                    showNewWorkspaceHint={showNewWorkspaceHint}
+                    dragScope={childScope}
+                    workspacesByProjectKey={workspacesByProjectKey}
+                    statsMap={statsMap}
+                    getContainer={getContainer}
+                    onToggleCollapse={onToggleCollapse}
+                    onOpenProjectMenu={onOpenProjectMenu}
+                    onOpenWorkspaceMenu={onOpenWorkspaceMenu}
+                    onHoverProject={onHoverProject}
+                    onHoverWorkspace={onHoverWorkspace}
+                    onHoverEnd={onHoverEnd}
+                  />,
+                );
+              }
+              if (childSlot !== null && gap === childSlot) {
+                nodes.push(<DragIndicator key="project-gap-end" color={view.theme.colors.accent} />);
+              }
+              return nodes;
+            })()}
 
             {!hasNestedContent && showNewWorkspaceHint ? (
               <Pressable
@@ -668,6 +748,8 @@ const GroupNodeView = memo(function GroupNodeView({
   const isCollapsed = !forceExpand && collapsedSet.has(groupNode.key);
   const isFocused = focusedKey === groupNode.key;
   const stats = statsMap.get(groupNode.key);
+  const memberSlot = useDragSlot(groupNode.key);
+  const activeKey = useDragActiveKey();
   const rowRef = useWebRowInteractionsRef({
     onContextMenu: (point) => onOpenGroupMenu(groupNode.group, point),
     getContainer,
@@ -759,27 +841,46 @@ const GroupNodeView = memo(function GroupNodeView({
               </Text>
             </Pressable>
           ) : (
-            filteredProjects.map((projNode) => (
-              <ProjectNodeView
-                key={projNode.project.ref.key}
-                node={projNode}
-                depth={0}
-                view={view}
-                collapsedSet={collapsedSet}
-                forceExpand={forceExpand}
-                focusedKey={focusedKey}
-                showNewWorkspaceHint={showNewWorkspaceHint}
-                workspacesByProjectKey={workspacesByProjectKey}
-                statsMap={statsMap}
-                getContainer={getContainer}
-                onToggleCollapse={onToggleCollapse}
-                onOpenProjectMenu={onOpenProjectMenu}
-                onOpenWorkspaceMenu={onOpenWorkspaceMenu}
-                onHoverProject={onHoverProject}
-                onHoverWorkspace={onHoverWorkspace}
-                onHoverEnd={onHoverEnd}
-              />
-            ))
+            (() => {
+              const nodes: ReactNode[] = [];
+              let gap = 0;
+              for (const projNode of filteredProjects) {
+                const key = projNode.project.ref.key;
+                const isDragged = key === activeKey;
+                if (!isDragged && memberSlot !== null && gap === memberSlot) {
+                  nodes.push(
+                    <DragIndicator key={`group-gap-${gap}`} color={view.theme.colors.accent} />,
+                  );
+                }
+                if (!isDragged) gap += 1;
+                nodes.push(
+                  <ProjectNodeView
+                    key={key}
+                    node={projNode}
+                    depth={0}
+                    view={view}
+                    collapsedSet={collapsedSet}
+                    forceExpand={forceExpand}
+                    focusedKey={focusedKey}
+                    showNewWorkspaceHint={showNewWorkspaceHint}
+                    dragScope={groupNode.key}
+                    workspacesByProjectKey={workspacesByProjectKey}
+                    statsMap={statsMap}
+                    getContainer={getContainer}
+                    onToggleCollapse={onToggleCollapse}
+                    onOpenProjectMenu={onOpenProjectMenu}
+                    onOpenWorkspaceMenu={onOpenWorkspaceMenu}
+                    onHoverProject={onHoverProject}
+                    onHoverWorkspace={onHoverWorkspace}
+                    onHoverEnd={onHoverEnd}
+                  />,
+                );
+              }
+              if (memberSlot !== null && gap === memberSlot) {
+                nodes.push(<DragIndicator key="group-gap-end" color={view.theme.colors.accent} />);
+              }
+              return nodes;
+            })()
           )}
         </View>
       ) : null}
@@ -953,6 +1054,79 @@ const FlatProjectSection = memo(function FlatProjectSection({
   );
 });
 
+function UngroupedRootList({
+  nodes,
+  view,
+  collapsedSet,
+  forceExpand,
+  focusedKey,
+  showNewWorkspaceHint,
+  workspacesByProjectKey,
+  statsMap,
+  getContainer,
+  onToggleCollapse,
+  onOpenProjectMenu,
+  onOpenWorkspaceMenu,
+  onHoverProject,
+  onHoverWorkspace,
+  onHoverEnd,
+}: {
+  nodes: readonly ProjectTreeNode[];
+  view: PluginSidebarViewProps;
+  collapsedSet: ReadonlySet<string>;
+  forceExpand: boolean;
+  focusedKey: string | null;
+  showNewWorkspaceHint: boolean;
+  workspacesByProjectKey: ReadonlyMap<string, readonly PluginWorkspaceSnapshot[]>;
+  statsMap: ReadonlyMap<string, SubtreeStats>;
+  getContainer: () => unknown;
+  onToggleCollapse: (projectKey: string) => void;
+  onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
+  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
+  onHoverProject: (project: PluginProjectSnapshot, rect: WebRectLike) => void;
+  onHoverWorkspace: (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => void;
+  onHoverEnd: () => void;
+}) {
+  const slot = useDragSlot("root");
+  const activeKey = useDragActiveKey();
+  const elements: ReactNode[] = [];
+  let gap = 0;
+  for (const rootNode of nodes) {
+    const key = rootNode.project.ref.key;
+    const isDragged = key === activeKey;
+    if (!isDragged && slot !== null && gap === slot) {
+      elements.push(<DragIndicator key={`root-gap-${gap}`} color={view.theme.colors.accent} />);
+    }
+    if (!isDragged) gap += 1;
+    elements.push(
+      <ProjectNodeView
+        key={key}
+        node={rootNode}
+        depth={0}
+        view={view}
+        collapsedSet={collapsedSet}
+        forceExpand={forceExpand}
+        focusedKey={focusedKey}
+        showNewWorkspaceHint={showNewWorkspaceHint}
+        dragScope="root"
+        workspacesByProjectKey={workspacesByProjectKey}
+        statsMap={statsMap}
+        getContainer={getContainer}
+        onToggleCollapse={onToggleCollapse}
+        onOpenProjectMenu={onOpenProjectMenu}
+        onOpenWorkspaceMenu={onOpenWorkspaceMenu}
+        onHoverProject={onHoverProject}
+        onHoverWorkspace={onHoverWorkspace}
+        onHoverEnd={onHoverEnd}
+      />,
+    );
+  }
+  if (slot !== null && gap === slot) {
+    elements.push(<DragIndicator key="root-gap-end" color={view.theme.colors.accent} />);
+  }
+  return <>{elements}</>;
+}
+
 function ViewModeSwitcher({
   mode,
   onSelect,
@@ -1089,9 +1263,11 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const viewMode: SidebarViewMode = uiState.viewMode;
   const onlyActive = uiState.onlyActiveFilter;
   const showBackground = uiState.showBackgroundProjects;
+  const orderByScope = uiState.orderByScope;
   const scaleFactor = FONT_SCALE_FACTORS[uiState.fontScale] ?? 1;
 
   const [searchOpen, setSearchOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [contextMenu, setContextMenu] = useState<ActiveContextMenu | null>(null);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
@@ -1217,8 +1393,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   );
 
   const tree = useMemo(
-    () => buildProjectTree(visibleProjectSnapshots, config),
-    [visibleProjectSnapshots, config],
+    () => buildProjectTree(visibleProjectSnapshots, config, orderByScope),
+    [orderByScope, visibleProjectSnapshots, config],
   );
 
   const workspacesByProjectKey = useMemo(() => {
@@ -1279,8 +1455,16 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
         next.set(effectiveKey, [ws]);
       }
     }
-    for (const list of next.values()) {
-      list.sort((a, b) => a.name.localeCompare(b.name));
+    for (const [key, list] of next) {
+      next.set(
+        key,
+        applyKeyOrder(
+          list,
+          (ws) => ws.ref.key,
+          orderByScope[makeWorkspaceScopeKey(key)],
+          (a, b) => a.name.localeCompare(b.name),
+        ),
+      );
     }
     const stable = reuseUnchangedEntries(displayWorkspacesRef.current, next);
     displayWorkspacesRef.current = stable;
@@ -1289,6 +1473,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     backgroundProjectKeys,
     config.workspaceProjectIdByWorkspaceId,
     onlyActive,
+    orderByScope,
     projectKeyByHostAndId,
     projectSnapshotByKey,
     searchQuery,
@@ -1379,6 +1564,78 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
       await uiSettings.save(next, uiSettings.revision);
     },
     [uiSettings],
+  );
+
+  const saveScopeOrder = useCallback(
+    (scopeKey: string, keys: readonly string[]) => {
+      void saveUiState((curr) => ({
+        ...curr,
+        orderByScope: { ...curr.orderByScope, [scopeKey]: [...keys] },
+      }));
+    },
+    [saveUiState],
+  );
+
+  const moveKeyInScope = useCallback(
+    (scopeKey: string, keys: readonly string[], key: string, target: "up" | "down" | "top") => {
+      const from = keys.indexOf(key);
+      if (from < 0) return;
+      const next = [...keys];
+      next.splice(from, 1);
+      const to =
+        target === "top" ? 0 : Math.max(0, Math.min(next.length, from + (target === "up" ? -1 : 1)));
+      next.splice(to, 0, key);
+      if (next.every((entry, index) => entry === keys[index])) return;
+      saveScopeOrder(scopeKey, next);
+    },
+    [saveScopeOrder],
+  );
+
+  /** Sibling scope and current order for a project row, matching the tree view. */
+  const resolveProjectSiblingScope = useCallback(
+    (projectKey: string) => {
+      const project = projectSnapshotByKey.get(projectKey);
+      const groupId = project ? config.groupByProjectId[project.ref.id] : undefined;
+      if (groupId) {
+        const groupNode = tree.groupByKey.get(makeGroupKey(groupId));
+        if (groupNode) {
+          return {
+            scopeKey: groupNode.key,
+            keys: groupNode.projects.map((node) => node.project.ref.key),
+          };
+        }
+      }
+      const parentKey = tree.parentKeyByKey.get(projectKey) ?? null;
+      if (parentKey) {
+        const parentNode = tree.nodeByKey.get(parentKey);
+        if (parentNode) {
+          return {
+            scopeKey: makeProjectScopeKey(parentKey),
+            keys: parentNode.children.map((node) => node.project.ref.key),
+          };
+        }
+      }
+      return { scopeKey: "root", keys: tree.ungroupedRoots.map((node) => node.project.ref.key) };
+    },
+    [config.groupByProjectId, projectSnapshotByKey, tree],
+  );
+
+  /** Sibling scope and current order for an unpinned workspace row. */
+  const resolveWorkspaceSiblingScope = useCallback(
+    (workspace: PluginWorkspaceSnapshot) => {
+      const projectKey = resolveWorkspaceEffectiveProjectKey(
+        workspace,
+        config.workspaceProjectIdByWorkspaceId,
+        projectKeyByHostAndId,
+      );
+      return {
+        scopeKey: makeWorkspaceScopeKey(projectKey),
+        keys: (displayWorkspacesByProjectKey.get(projectKey) ?? EMPTY_WORKSPACES).map(
+          (item) => item.ref.key,
+        ),
+      };
+    },
+    [config.workspaceProjectIdByWorkspaceId, displayWorkspacesByProjectKey, projectKeyByHostAndId],
   );
 
   const saveConfig = useCallback(
@@ -1710,6 +1967,11 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
       const isChild = Boolean(tree.parentKeyByKey.get(project.ref.key));
       const isFocused = activeFocusKey === project.ref.key;
       const currentGroupId = config.groupByProjectId[project.ref.id] ?? null;
+      const siblingScope = resolveProjectSiblingScope(project.ref.key);
+      const siblingPosition = siblingScope.keys.indexOf(project.ref.key);
+      const canMoveUp = siblingPosition > 0;
+      const canMoveDown =
+        siblingPosition >= 0 && siblingPosition < siblingScope.keys.length - 1;
 
       const entries: ContextMenuEntry[] = [
         {
@@ -1734,6 +1996,43 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           label: t("projectModal.addSubproject"),
           onPress: () => setAddModalParent(project),
         },
+        { type: "separator", id: "sep-order" },
+        ...(viewMode === "tree"
+          ? ([
+              {
+                type: "item",
+                id: "move-up",
+                icon: "ArrowUp",
+                label: t("projectModal.moveUp"),
+                disabled: !canMoveUp,
+                onPress: () =>
+                  moveKeyInScope(siblingScope.scopeKey, siblingScope.keys, project.ref.key, "up"),
+              },
+              {
+                type: "item",
+                id: "move-down",
+                icon: "ArrowDown",
+                label: t("projectModal.moveDown"),
+                disabled: !canMoveDown,
+                onPress: () =>
+                  moveKeyInScope(
+                    siblingScope.scopeKey,
+                    siblingScope.keys,
+                    project.ref.key,
+                    "down",
+                  ),
+              },
+              {
+                type: "item",
+                id: "move-top",
+                icon: "ChevronsUp",
+                label: t("projectModal.moveToTop"),
+                disabled: !canMoveUp,
+                onPress: () =>
+                  moveKeyInScope(siblingScope.scopeKey, siblingScope.keys, project.ref.key, "top"),
+              },
+            ] satisfies ContextMenuEntry[])
+          : []),
         {
           type: "item",
           id: "rename-project",
@@ -1828,6 +2127,43 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           label: t("projectModal.copyBranch"),
           onPress: () => handleCopy(branchName, t("projectModal.toastCopiedBranch")),
         });
+      }
+
+      if (!isPinned) {
+        const wsScope = resolveWorkspaceSiblingScope(workspace);
+        const wsPosition = wsScope.keys.indexOf(workspace.ref.key);
+        if (wsPosition >= 0) {
+          wsEntries.push(
+            { type: "separator", id: "sep-ws-order" },
+            {
+              type: "item",
+              id: "ws-move-up",
+              icon: "ArrowUp",
+              label: t("workspaceModal.moveUp"),
+              disabled: wsPosition <= 0,
+              onPress: () =>
+                moveKeyInScope(wsScope.scopeKey, wsScope.keys, workspace.ref.key, "up"),
+            },
+            {
+              type: "item",
+              id: "ws-move-down",
+              icon: "ArrowDown",
+              label: t("workspaceModal.moveDown"),
+              disabled: wsPosition >= wsScope.keys.length - 1,
+              onPress: () =>
+                moveKeyInScope(wsScope.scopeKey, wsScope.keys, workspace.ref.key, "down"),
+            },
+            {
+              type: "item",
+              id: "ws-move-top",
+              icon: "ChevronsUp",
+              label: t("workspaceModal.moveToTop"),
+              disabled: wsPosition <= 0,
+              onPress: () =>
+                moveKeyInScope(wsScope.scopeKey, wsScope.keys, workspace.ref.key, "top"),
+            },
+          );
+        }
       }
 
       wsEntries.push(
@@ -1948,8 +2284,11 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     handleToggleBackgroundProjects,
     handleToggleOnlyActive,
     handleToggleSearch,
+    moveKeyInScope,
     onlyActive,
     paseo,
+    resolveProjectSiblingScope,
+    resolveWorkspaceSiblingScope,
     searchOpen,
     searchQuery,
     showBackground,
@@ -2346,13 +2685,15 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           </View>
         ) : null}
 
-        <View ref={listMenuRef as never} style={{ flex: 1 }}>
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{ paddingBottom: 16 }}
-            onScrollBeginDrag={() => hoverCard.hideImmediately()}
-            onScroll={() => hoverCard.hideImmediately()}
-          >
+        <DragReorderProvider onCommit={saveScopeOrder} onActiveChange={setDragging}>
+          <View ref={listMenuRef as never} style={{ flex: 1 }}>
+            <ScrollView
+              scrollEnabled={!dragging}
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingBottom: 16 }}
+              onScrollBeginDrag={() => hoverCard.hideImmediately()}
+              onScroll={() => hoverCard.hideImmediately()}
+            >
           {viewMode === "recent" ? (
             effectiveRecent.length === 0 ? (
               <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
@@ -2549,33 +2890,30 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                     />
                   ))}
 
-                  {filteredUngroupedRoots.map((rootNode) => (
-                    <ProjectNodeView
-                      key={rootNode.project.ref.key}
-                      node={rootNode}
-                      depth={0}
-                      view={view}
-                      collapsedSet={collapsedSet}
-                      forceExpand={forceExpand}
-                      focusedKey={activeFocusKey}
-                      showNewWorkspaceHint={showNewWorkspaceHint}
-                      workspacesByProjectKey={displayWorkspacesByProjectKey}
-                      statsMap={statsMap}
-                      getContainer={getContainer}
-                      onToggleCollapse={handleToggleCollapse}
-                      onOpenProjectMenu={openProjectMenu}
-                      onOpenWorkspaceMenu={openWorkspaceMenu}
-                      onHoverProject={handleHoverProject}
-                      onHoverWorkspace={handleHoverWorkspace}
-                      onHoverEnd={handleHoverEnd}
-                    />
-                  ))}
+                  <UngroupedRootList
+                    nodes={filteredUngroupedRoots}
+                    view={view}
+                    collapsedSet={collapsedSet}
+                    forceExpand={forceExpand}
+                    focusedKey={activeFocusKey}
+                    showNewWorkspaceHint={showNewWorkspaceHint}
+                    workspacesByProjectKey={displayWorkspacesByProjectKey}
+                    statsMap={statsMap}
+                    getContainer={getContainer}
+                    onToggleCollapse={handleToggleCollapse}
+                    onOpenProjectMenu={openProjectMenu}
+                    onOpenWorkspaceMenu={openWorkspaceMenu}
+                    onHoverProject={handleHoverProject}
+                    onHoverWorkspace={handleHoverWorkspace}
+                    onHoverEnd={handleHoverEnd}
+                  />
                 </View>
               )}
             </>
           )}
           </ScrollView>
-        </View>
+          </View>
+        </DragReorderProvider>
 
         {/* Lightweight floating context menu */}
         <FloatingContextMenu

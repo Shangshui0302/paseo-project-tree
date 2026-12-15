@@ -230,7 +230,6 @@ export interface WebMenuDismissOptions {
   open: boolean;
   onClose: () => void;
 }
-
 /**
  * Attach the returned ref to a floating menu panel to give it normal menu
  * dismissal on desktop/web: a click or right-click anywhere outside the panel,
@@ -664,4 +663,30 @@ export function useWebHoverCard(
     () => ({ showHover, scheduleHide, hideImmediately }),
     [hideImmediately, scheduleHide, showHover],
   );
+}
+
+/**
+ * Calls `onEscape` on Escape while `active` is true (desktop/web only).
+ * Complete no-op on iOS/Android.
+ */
+export function useWebEscapeKey(active: boolean, onEscape: () => void): void {
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
+  useEffect(() => {
+    if (!active || Platform.OS !== "web") return;
+    const globals = getWebGlobals();
+    if (!globals) return;
+    const { doc } = globals;
+
+    const handleKeyDown = (event: WebDomEventLike) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      onEscapeRef.current();
+    };
+
+    doc.addEventListener("keydown", handleKeyDown, true);
+    return () => doc.removeEventListener("keydown", handleKeyDown, true);
+  }, [active]);
 }

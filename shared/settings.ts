@@ -71,6 +71,13 @@ export const TreeUiStateSchema = z.object({
    * sidebar, which hides them.
    */
   showBackgroundProjects: z.boolean().default(false),
+  /**
+   * Manual drag order per sibling scope. Keys are project or workspace ref
+   * keys; scopes are `root`, `group:<id>`, `project:<parentKey>` for sibling
+   * projects, and `workspace:<projectKey>` for a project's workspaces.
+   * Unlisted siblings fall back to name order at the end.
+   */
+  orderByScope: z.record(z.string(), z.array(z.string())).default({}),
 });
 
 export type TreeUiState = z.infer<typeof TreeUiStateSchema>;
@@ -82,6 +89,7 @@ export const DEFAULT_TREE_UI_STATE: TreeUiState = {
   onlyActiveFilter: false,
   fontScale: "default",
   showBackgroundProjects: false,
+  orderByScope: {},
 };
 
 export const treeUiStateSettings = defineSettings({

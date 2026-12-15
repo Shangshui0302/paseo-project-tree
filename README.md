@@ -43,6 +43,7 @@ When working on umbrella repositories, monorepos, or nested projects (e.g., a pa
 | **Virtual Groups** | Create logical folders (e.g., `Core`, `Experiments`, `Tools`) synced across clients on the same daemon (`host` scope) without changing disk structure. |
 | **Subtree Status Badges** | Collapsed parent projects and virtual groups aggregate `running`, `needs_input` / `attention`, and `failed` workspace counts so you never miss an agent prompt. |
 | **Inline View Mode Switcher** | Switch between **Tree**, **Flat**, and **Recent Workspaces** right from the sidebar header. |
+| **Drag to Reorder** | Drag the grip handle on any project or workspace row to reorder it among its siblings; the row menu also offers Move up / Move down / Move to top. Order is stored per device, matching Paseo's native sidebar. |
 | **Native-style Sidebar Menu** | Right-click the sidebar list (or tap **···** in the header) for a clean context menu: search, active-only, and background-project toggles, plus virtual group creation — no cluttered button rows. |
 | **Quick Filter & Active Toggle** | Filter by project name, path, or workspace title, or toggle **Active / Attention Only** from the sidebar menu. |
 | **Background Projects Toggle** | Show or hide projects whose workspaces are all background (e.g. Bots chats) — including those background workspaces — from the sidebar menu, Command Center, or settings. Off by default, matching Paseo's native sidebar. |

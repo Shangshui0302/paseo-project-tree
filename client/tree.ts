@@ -34,6 +34,38 @@ export function makeGroupKey(groupId: string): string {
   return `group:${groupId}`;
 }
 
+export function makeProjectScopeKey(parentProjectKey: string): string {
+  return `project:${parentProjectKey}`;
+}
+
+export function makeWorkspaceScopeKey(projectKey: string): string {
+  return `workspace:${projectKey}`;
+}
+
+/**
+ * Sorts items by a stored key order. Listed keys keep their stored position;
+ * unlisted keys (new siblings) follow, ordered by the fallback comparator.
+ */
+export function applyKeyOrder<V>(
+  items: readonly V[],
+  keyOf: (item: V) => string,
+  order: readonly string[] | undefined,
+  fallback: (a: V, b: V) => number,
+): V[] {
+  const sorted = [...items].sort(fallback);
+  if (!order || order.length === 0) return sorted;
+  const rank = new Map<string, number>();
+  order.forEach((key, index) => rank.set(key, index));
+  return sorted.sort((a, b) => {
+    const rankA = rank.get(keyOf(a));
+    const rankB = rank.get(keyOf(b));
+    if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
+    if (rankA !== undefined) return -1;
+    if (rankB !== undefined) return 1;
+    return 0;
+  });
+}
+
 export function normalizeDisplayPath(raw: string): string {
   const replaced = raw.replace(/\\/g, "/");
   if (replaced === "/") return "/";
@@ -74,6 +106,7 @@ export function wouldCreateCycle(
 export function buildProjectTree(
   projects: readonly PluginProjectSnapshot[],
   config: TreeConfig,
+  orderByScope: Readonly<Record<string, readonly string[]>> = {},
 ): ProjectTreeResult {
   const nodeByKey = new Map<string, ProjectTreeNode>();
   const projectByHostAndId = new Map<string, PluginProjectSnapshot>();
@@ -163,15 +196,18 @@ export function buildProjectTree(
     }
   }
 
-  const sortNodes = (list: ProjectTreeNode[]) => {
-    list.sort((a, b) => a.project.displayName.localeCompare(b.project.displayName));
+  const byDisplayName = (a: ProjectTreeNode, b: ProjectTreeNode) =>
+    a.project.displayName.localeCompare(b.project.displayName);
+  const sortNodes = (list: ProjectTreeNode[], scopeKey: string) => {
+    const ordered = applyKeyOrder(list, (node) => node.project.ref.key, orderByScope[scopeKey], byDisplayName);
+    list.splice(0, list.length, ...ordered);
     for (const item of list) {
       if (item.children.length > 0) {
-        sortNodes(item.children);
+        sortNodes(item.children, makeProjectScopeKey(item.project.ref.key));
       }
     }
   };
-  sortNodes(roots);
+  sortNodes(roots, "root");
 
   // Assemble virtual groups for top-level roots
   const groupByKey = new Map<string, GroupTreeNode>();
@@ -199,6 +235,15 @@ export function buildProjectTree(
     } else {
       ungroupedRoots.push(root);
     }
+  }
+
+  for (const groupNode of groups) {
+    groupNode.projects = applyKeyOrder(
+      groupNode.projects,
+      (node) => node.project.ref.key,
+      orderByScope[groupNode.key],
+      byDisplayName,
+    );
   }
 
   return {
