@@ -769,26 +769,36 @@ function GroupNodeView({
 function FlatProjectSection({
   project,
   view,
+  collapsedSet,
+  forceExpand,
   searchQuery,
   onlyActive,
+  statsMap,
   workspaceOverrides,
   projectKeyByHostAndId,
   getContainer,
+  onToggleCollapse,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
 }: {
   project: PluginProjectSnapshot;
   view: PluginSidebarViewProps;
+  collapsedSet: ReadonlySet<string>;
+  forceExpand: boolean;
   searchQuery: string;
   onlyActive: boolean;
+  statsMap: Map<string, SubtreeStats>;
   workspaceOverrides: Readonly<Record<string, string>>;
   projectKeyByHostAndId: ReadonlyMap<string, string>;
   getContainer: () => unknown;
+  onToggleCollapse: (projectKey: string) => void;
   onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
   onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
+  const projectKey = project.ref.key;
+  const isCollapsed = !forceExpand && collapsedSet.has(projectKey);
   const q = searchQuery.trim().toLowerCase();
   const projectMatches =
     !q ||
@@ -803,7 +813,7 @@ function FlatProjectSection({
         workspaceOverrides,
         projectKeyByHostAndId,
       );
-      if (effectiveKey !== project.ref.key) return false;
+      if (effectiveKey !== projectKey) return false;
       if (onlyActive && !isActiveWorkspace(item)) return false;
       if (q && !projectMatches) {
         return (item.title ?? item.name).toLowerCase().includes(q);
@@ -817,6 +827,7 @@ function FlatProjectSection({
     (point) => onOpenProjectMenu(project, point),
     getContainer,
   );
+  const stats = statsMap.get(projectKey);
 
   if (onlyActive && workspaces.length === 0) return null;
   if (q && !projectMatches && workspaces.length === 0) return null;
@@ -827,29 +838,55 @@ function FlatProjectSection({
         ref={rowRef as never}
         style={{
           minHeight: s(32),
-          paddingLeft: 10,
+          paddingLeft: 8,
           paddingRight: 4,
           paddingVertical: 3,
           flexDirection: "row",
           alignItems: "center",
-          gap: 6,
+          gap: 4,
           borderRadius: 6,
           marginHorizontal: 4,
         }}
       >
-        <ProjectAvatar project={project} />
-        <Text
-          numberOfLines={1}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            isCollapsed
+              ? t("sidebar.a11yExpandProject", { name: project.displayName })
+              : t("sidebar.a11yCollapseProject", { name: project.displayName })
+          }
+          onPress={() => onToggleCollapse(projectKey)}
+          onLongPress={(e) => onOpenProjectMenu(project, getPressAnchorPoint(e, getContainer))}
           style={{
             flex: 1,
-            color: view.theme.colors.foreground,
-            fontSize: s(13),
-            fontWeight: "500",
-            lineHeight: s(18),
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingVertical: 2,
           }}
         >
-          {project.displayName}
-        </Text>
+          <Icon
+            name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+            size={s(14)}
+            color={view.theme.colors.foregroundMuted}
+          />
+          <ProjectAvatar project={project} />
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              color: view.theme.colors.foreground,
+              fontSize: s(13),
+              fontWeight: "500",
+              lineHeight: s(18),
+            }}
+          >
+            {project.displayName}
+          </Text>
+        </Pressable>
+
+        <SubtreeStatusBadges stats={stats} isCollapsed={isCollapsed} theme={view.theme} />
+
         <View style={{ flexDirection: "row", alignItems: "center", gap: 1 }}>
           <Pressable
             accessibilityRole="button"
@@ -870,37 +907,47 @@ function FlatProjectSection({
         </View>
       </View>
 
-      {workspaces.map((wsRef) => (
-        <WorkspaceRow
-          key={wsRef.key}
-          reference={wsRef}
-          view={view}
-          depth={0}
-          getContainer={getContainer}
-          onOpenMenu={onOpenWorkspaceMenu}
-        />
-      ))}
+      {!isCollapsed ? (
+        <>
+          {workspaces.map((wsRef) => (
+            <WorkspaceRow
+              key={wsRef.key}
+              reference={wsRef}
+              view={view}
+              depth={0}
+              getContainer={getContainer}
+              onOpenMenu={onOpenWorkspaceMenu}
+            />
+          ))}
 
-      {workspaces.length === 0 && !q && !onlyActive ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("sidebar.a11yNewWorkspaceIn", { name: project.displayName })}
-          onPress={() => view.navigation.openProject(project.ref)}
-          style={{
-            minHeight: s(28),
-            paddingLeft: 28,
-            paddingRight: 10,
-            paddingVertical: 3,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-          }}
-        >
-          <Icon name="Plus" size={s(13)} color={view.theme.colors.foregroundMuted} />
-          <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: s(13), lineHeight: s(18) }}>
-            {t("sidebar.newWorkspace")}
-          </Text>
-        </Pressable>
+          {workspaces.length === 0 && !q && !onlyActive ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.a11yNewWorkspaceIn", { name: project.displayName })}
+              onPress={() => view.navigation.openProject(project.ref)}
+              style={{
+                minHeight: s(28),
+                paddingLeft: 28,
+                paddingRight: 10,
+                paddingVertical: 3,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+              }}
+            >
+              <Icon name="Plus" size={s(13)} color={view.theme.colors.foregroundMuted} />
+              <Text
+                style={{
+                  color: view.theme.colors.foregroundMuted,
+                  fontSize: s(13),
+                  lineHeight: s(18),
+                }}
+              >
+                {t("sidebar.newWorkspace")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </>
       ) : null}
     </View>
   );
@@ -2128,11 +2175,15 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         key={project.ref.key}
                         project={project}
                         view={view}
+                        collapsedSet={collapsedSet}
+                        forceExpand={forceExpand}
                         searchQuery={searchQuery}
                         onlyActive={onlyActive}
+                        statsMap={statsMap}
                         workspaceOverrides={config.workspaceProjectIdByWorkspaceId}
                         projectKeyByHostAndId={projectKeyByHostAndId}
                         getContainer={getContainer}
+                        onToggleCollapse={handleToggleCollapse}
                         onOpenProjectMenu={openProjectMenu}
                         onOpenWorkspaceMenu={openWorkspaceMenu}
                       />
