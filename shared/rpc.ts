@@ -33,3 +33,24 @@ export const registerProjectRpc = defineRpc({
     createdDir: z.boolean(),
   }),
 });
+
+export const deleteProjectRpc = defineRpc({
+  name: "project-tree.delete-project",
+  input: z.object({
+    projectId: z.string().min(1),
+  }),
+  output: z.object({
+    projectId: z.string(),
+  }),
+});
+
+export const renameProjectRpc = defineRpc({
+  name: "project-tree.rename-project",
+  input: z.object({
+    projectId: z.string().min(1),
+    name: z.string().nullable(),
+  }),
+  output: z.object({
+    projectId: z.string(),
+  }),
+});

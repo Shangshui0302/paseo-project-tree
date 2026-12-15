@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { listSubdirectoriesRpc, registerProjectRpc } from "../shared/rpc";
+import type {
+  deleteProjectRpc,
+  listSubdirectoriesRpc,
+  registerProjectRpc,
+  renameProjectRpc,
+} from "../shared/rpc";
 
 const IGNORED_DIRS = new Set([
   "node_modules",
@@ -126,4 +131,25 @@ export async function registerProject(
     rootPath: resolvedTarget,
     createdDir,
   };
+}
+
+export async function deleteProject({ projectId }: RpcInput<typeof deleteProjectRpc>) {
+  await execCommand("paseo", ["project", "delete", projectId], {
+    timeout: 15_000,
+  });
+  return { projectId };
+}
+
+export async function renameProject({ projectId, name }: RpcInput<typeof renameProjectRpc>) {
+  const trimmed = name?.trim() ?? "";
+  if (trimmed) {
+    await execCommand("paseo", ["project", "rename", projectId, trimmed], {
+      timeout: 15_000,
+    });
+  } else {
+    await execCommand("paseo", ["project", "rename", projectId, "--reset"], {
+      timeout: 15_000,
+    });
+  }
+  return { projectId };
 }

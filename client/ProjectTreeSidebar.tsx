@@ -7,16 +7,27 @@ import {
   type PluginSidebarViewProps,
   type ProjectRef,
   type WorkspaceRef,
+  usePaseo,
   useProject,
   useProjects,
+  useRpc,
   useSettings,
   useTranslation,
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Pressable, Text, View } from "react-native";
+import { deleteProjectRpc, renameProjectRpc } from "../shared/rpc";
 import {
   DEFAULT_TREE_CONFIG,
   DEFAULT_TREE_UI_STATE,
@@ -28,11 +39,8 @@ import {
   treeUiStateSettings,
   type VirtualGroup,
 } from "../shared/settings";
-import {
-  GroupModal,
-  ProjectActionsModal,
-  WorkspaceActionsModal,
-} from "./ActionModals";
+import { GroupModal, RenameModal } from "./ActionModals";
+import { type ContextMenuEntry, FloatingContextMenu } from "./ContextMenu";
 import { messages } from "./i18n";
 import { ManageSubprojectModal } from "./ManageSubprojectModal";
 import {
@@ -48,6 +56,72 @@ import {
   type SubtreeStats,
 } from "./tree";
 import { subscribeUiCommand } from "./uiEvents";
+import { getPressAnchorPoint, getWebContextMenuProps, type MenuAnchorPoint } from "./web";
+
+const ScaleContext = createContext(1);
+
+function useScaled() {
+  const factor = useContext(ScaleContext);
+  return useCallback((value: number) => Math.round(value * factor), [factor]);
+}
+
+const PROJECT_BADGE_PALETTE = [
+  "#3b82f6",
+  "#10b981",
+  "#8b5cf6",
+  "#f59e0b",
+  "#ec4899",
+  "#06b6d4",
+  "#6366f1",
+  "#14b8a6",
+];
+
+function getProjectBadgeColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return PROJECT_BADGE_PALETTE[hash % PROJECT_BADGE_PALETTE.length];
+}
+
+function ProjectAvatar({ project }: { project: PluginProjectSnapshot }) {
+  const s = useScaled();
+  const initial = (project.displayName.trim()[0] ?? "?").toUpperCase();
+  const bg = getProjectBadgeColor(project.displayName);
+  const box = s(18);
+  return (
+    <View
+      style={{
+        width: box,
+        height: box,
+        borderRadius: 4,
+        backgroundColor: bg,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Text style={{ color: "#ffffff", fontSize: s(10), fontWeight: "700", lineHeight: s(12) }}>
+        {initial}
+      </Text>
+    </View>
+  );
+}
+
+function formatRelativeTime(iso: string | null): string | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d`;
+  const months = Math.floor(days / 30);
+  return `${months}mo`;
+}
 
 function ProjectSnapshotBridge({
   reference,
@@ -91,71 +165,6 @@ function WorkspaceSnapshotBridge({
   return null;
 }
 
-const PROJECT_BADGE_PALETTE = [
-  "#3b82f6", // blue
-  "#10b981", // emerald
-  "#8b5cf6", // violet
-  "#f59e0b", // amber
-  "#ec4899", // pink
-  "#06b6d4", // cyan
-  "#6366f1", // indigo
-  "#14b8a6", // teal
-];
-
-function getProjectBadgeColor(name: string): string {
-  let hash = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  }
-  return PROJECT_BADGE_PALETTE[hash % PROJECT_BADGE_PALETTE.length];
-}
-
-const ScaleContext = createContext(1);
-
-function useScaled() {
-  const factor = useContext(ScaleContext);
-  return useCallback((value: number) => Math.round(value * factor), [factor]);
-}
-
-function ProjectAvatar({ project }: { project: PluginProjectSnapshot }) {
-  const s = useScaled();
-  const initial = (project.displayName.trim()[0] ?? "?").toUpperCase();
-  const bg = getProjectBadgeColor(project.displayName);
-  const box = s(18);
-  return (
-    <View
-      style={{
-        width: box,
-        height: box,
-        borderRadius: 4,
-        backgroundColor: bg,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Text style={{ color: "#ffffff", fontSize: s(10), fontWeight: "700", lineHeight: s(12) }}>
-        {initial}
-      </Text>
-    </View>
-  );
-}
-
-function formatRelativeTime(iso: string | null): string | null {
-  if (!iso) return null;
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return null;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "now";
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  const months = Math.floor(days / 30);
-  return `${months}mo`;
-}
-
 function getIndicatorColor(
   indicator: WorkspaceIndicator,
   theme: PluginSidebarViewProps["theme"],
@@ -183,10 +192,10 @@ function SubtreeStatusBadges({
   isCollapsed: boolean;
   theme: PluginSidebarViewProps["theme"];
 }) {
+  const s = useScaled();
   if (!stats || stats.total === 0) return null;
 
   const hasUrgent = stats.failed > 0 || stats.needsInput > 0 || stats.running > 0;
-  // When expanded, only surface urgent indicators subtly; when collapsed, always summarize
   if (!isCollapsed && !hasUrgent) return null;
 
   return (
@@ -195,13 +204,13 @@ function SubtreeStatusBadges({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <View
             style={{
-              width: 7,
-              height: 7,
-              borderRadius: 4,
+              width: 6,
+              height: 6,
+              borderRadius: 3,
               backgroundColor: theme.colors.statusDanger,
             }}
           />
-          <Text style={{ color: theme.colors.statusDanger, fontSize: 12, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.statusDanger, fontSize: s(11), fontWeight: "600" }}>
             {stats.failed}
           </Text>
         </View>
@@ -211,13 +220,13 @@ function SubtreeStatusBadges({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <View
             style={{
-              width: 7,
-              height: 7,
-              borderRadius: 4,
+              width: 6,
+              height: 6,
+              borderRadius: 3,
               backgroundColor: theme.colors.statusWarning,
             }}
           />
-          <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.statusWarning, fontSize: s(11), fontWeight: "600" }}>
             {stats.needsInput}
           </Text>
         </View>
@@ -227,20 +236,20 @@ function SubtreeStatusBadges({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <View
             style={{
-              width: 7,
-              height: 7,
-              borderRadius: 4,
+              width: 6,
+              height: 6,
+              borderRadius: 3,
               backgroundColor: theme.colors.accent,
             }}
           />
-          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.accent, fontSize: s(11), fontWeight: "600" }}>
             {stats.running}
           </Text>
         </View>
       ) : null}
 
       {isCollapsed && !hasUrgent ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{stats.total}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: s(11) }}>{stats.total}</Text>
       ) : null}
     </View>
   );
@@ -251,13 +260,15 @@ function WorkspaceRow({
   view,
   depth,
   showProjectName = false,
+  getContainer,
   onOpenMenu,
 }: {
   reference: WorkspaceRef;
   view: PluginSidebarViewProps;
   depth: number;
   showProjectName?: boolean;
-  onOpenMenu: (workspace: PluginWorkspaceSnapshot) => void;
+  getContainer: () => unknown;
+  onOpenMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
@@ -273,8 +284,14 @@ function WorkspaceRow({
     ? [workspace.projectDisplayName, workspace.indicatorLabel].filter(Boolean).join(" · ")
     : workspace.indicatorLabel;
 
+  const contextProps = getWebContextMenuProps(
+    (point) => onOpenMenu(workspace, point),
+    getContainer,
+  );
+
   return (
     <View
+      {...contextProps}
       style={{
         minHeight: s(32),
         paddingLeft: showProjectName ? 12 : 12 + depth * 14 + 16,
@@ -292,7 +309,7 @@ function WorkspaceRow({
         accessibilityRole="button"
         accessibilityLabel={t("sidebar.a11yOpenWorkspace", { title })}
         onPress={() => view.navigation.openWorkspace(reference)}
-        onLongPress={() => onOpenMenu(workspace)}
+        onLongPress={(e) => onOpenMenu(workspace, getPressAnchorPoint(e, getContainer))}
         style={{
           flex: 1,
           flexDirection: "row",
@@ -349,7 +366,7 @@ function WorkspaceRow({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("sidebar.a11yManageWorkspace", { title })}
-        onPress={() => onOpenMenu(workspace)}
+        onPress={(e) => onOpenMenu(workspace, getPressAnchorPoint(e, getContainer))}
         style={{ padding: 4, borderRadius: 4 }}
       >
         <Icon name="Ellipsis" size={s(14)} color={view.theme.colors.foregroundMuted} />
@@ -368,9 +385,10 @@ interface ProjectNodeViewProps {
   searchQuery: string;
   onlyActive: boolean;
   statsMap: Map<string, SubtreeStats>;
+  getContainer: () => unknown;
   onToggleCollapse: (projectKey: string) => void;
-  onOpenProjectMenu: (project: PluginProjectSnapshot) => void;
-  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot) => void;
+  onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
+  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
 }
 
 function ProjectNodeView({
@@ -383,6 +401,7 @@ function ProjectNodeView({
   searchQuery,
   onlyActive,
   statsMap,
+  getContainer,
   onToggleCollapse,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
@@ -413,12 +432,17 @@ function ProjectNodeView({
     orderBy: "name",
   });
 
-    const hasNestedContent = children.length > 0 || workspaces.length > 0;
+  const hasNestedContent = children.length > 0 || workspaces.length > 0;
   const stats = statsMap.get(projectKey);
+  const contextProps = getWebContextMenuProps(
+    (point) => onOpenProjectMenu(project, point),
+    getContainer,
+  );
 
   return (
     <View>
       <View
+        {...contextProps}
         style={{
           minHeight: s(32),
           paddingLeft: 8 + depth * 14,
@@ -434,9 +458,13 @@ function ProjectNodeView({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={isCollapsed ? t("sidebar.a11yExpandProject", { name: project.displayName }) : t("sidebar.a11yCollapseProject", { name: project.displayName })}
+          accessibilityLabel={
+            isCollapsed
+              ? t("sidebar.a11yExpandProject", { name: project.displayName })
+              : t("sidebar.a11yCollapseProject", { name: project.displayName })
+          }
           onPress={() => onToggleCollapse(projectKey)}
-          onLongPress={() => onOpenProjectMenu(project)}
+          onLongPress={(e) => onOpenProjectMenu(project, getPressAnchorPoint(e, getContainer))}
           style={{
             flex: 1,
             flexDirection: "row",
@@ -467,7 +495,6 @@ function ProjectNodeView({
 
         <SubtreeStatusBadges stats={stats} isCollapsed={isCollapsed} theme={view.theme} />
 
-        {/* Streamlined actions: only "+" and "..." */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 1 }}>
           <Pressable
             accessibilityRole="button"
@@ -475,16 +502,16 @@ function ProjectNodeView({
             onPress={() => view.navigation.openProject(project.ref)}
             style={{ padding: 4, borderRadius: 4 }}
           >
-            <Icon name="Plus" size={14} color={view.theme.colors.foregroundMuted} />
+            <Icon name="Plus" size={s(14)} color={view.theme.colors.foregroundMuted} />
           </Pressable>
 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("sidebar.a11yManageProject", { name: project.displayName })}
-            onPress={() => onOpenProjectMenu(project)}
+            onPress={(e) => onOpenProjectMenu(project, getPressAnchorPoint(e, getContainer))}
             style={{ padding: 4, borderRadius: 4 }}
           >
-            <Icon name="Ellipsis" size={14} color={view.theme.colors.foregroundMuted} />
+            <Icon name="Ellipsis" size={s(14)} color={view.theme.colors.foregroundMuted} />
           </Pressable>
         </View>
       </View>
@@ -508,6 +535,7 @@ function ProjectNodeView({
                 reference={wsRef}
                 view={view}
                 depth={depth}
+                getContainer={getContainer}
                 onOpenMenu={onOpenWorkspaceMenu}
               />
             ))}
@@ -524,6 +552,7 @@ function ProjectNodeView({
                 searchQuery={searchQuery}
                 onlyActive={onlyActive}
                 statsMap={statsMap}
+                getContainer={getContainer}
                 onToggleCollapse={onToggleCollapse}
                 onOpenProjectMenu={onOpenProjectMenu}
                 onOpenWorkspaceMenu={onOpenWorkspaceMenu}
@@ -574,8 +603,10 @@ function GroupNodeView({
   searchQuery,
   onlyActive,
   statsMap,
+  getContainer,
   onToggleCollapse,
   onOpenGroupMenu,
+  onOpenGroupModal,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
 }: {
@@ -588,20 +619,27 @@ function GroupNodeView({
   searchQuery: string;
   onlyActive: boolean;
   statsMap: Map<string, SubtreeStats>;
+  getContainer: () => unknown;
   onToggleCollapse: (key: string) => void;
-  onOpenGroupMenu: (group: VirtualGroup) => void;
-  onOpenProjectMenu: (project: PluginProjectSnapshot) => void;
-  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot) => void;
+  onOpenGroupMenu: (group: VirtualGroup, anchor: MenuAnchorPoint) => void;
+  onOpenGroupModal: (group: VirtualGroup) => void;
+  onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
+  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
   const isCollapsed = !forceExpand && collapsedSet.has(groupNode.key);
   const isFocused = focusedKey === groupNode.key;
   const stats = statsMap.get(groupNode.key);
+  const contextProps = getWebContextMenuProps(
+    (point) => onOpenGroupMenu(groupNode.group, point),
+    getContainer,
+  );
 
   return (
     <View style={{ paddingBottom: 2 }}>
       <View
+        {...contextProps}
         style={{
           minHeight: s(32),
           paddingLeft: 8,
@@ -617,9 +655,13 @@ function GroupNodeView({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={isCollapsed ? t("sidebar.a11yExpandGroup", { name: groupNode.group.name }) : t("sidebar.a11yCollapseGroup", { name: groupNode.group.name })}
+          accessibilityLabel={
+            isCollapsed
+              ? t("sidebar.a11yExpandGroup", { name: groupNode.group.name })
+              : t("sidebar.a11yCollapseGroup", { name: groupNode.group.name })
+          }
           onPress={() => onToggleCollapse(groupNode.key)}
-          onLongPress={() => onOpenGroupMenu(groupNode.group)}
+          onLongPress={(e) => onOpenGroupMenu(groupNode.group, getPressAnchorPoint(e, getContainer))}
           style={{
             flex: 1,
             flexDirection: "row",
@@ -653,10 +695,10 @@ function GroupNodeView({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("sidebar.a11yManageGroup", { name: groupNode.group.name })}
-          onPress={() => onOpenGroupMenu(groupNode.group)}
+          onPress={(e) => onOpenGroupMenu(groupNode.group, getPressAnchorPoint(e, getContainer))}
           style={{ padding: 4, borderRadius: 4 }}
         >
-          <Icon name="Ellipsis" size={14} color={view.theme.colors.foregroundMuted} />
+          <Icon name="Ellipsis" size={s(14)} color={view.theme.colors.foregroundMuted} />
         </Pressable>
       </View>
 
@@ -665,15 +707,17 @@ function GroupNodeView({
           {filteredProjects.length === 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t("sidebar.a11yAddProjectsToGroup", { name: groupNode.group.name })}
-              onPress={() => onOpenGroupMenu(groupNode.group)}
+              accessibilityLabel={t("sidebar.a11yAddProjectsToGroup", {
+                name: groupNode.group.name,
+              })}
+              onPress={() => onOpenGroupModal(groupNode.group)}
               style={{
-                minHeight: 28,
+                minHeight: s(28),
                 paddingLeft: 20,
                 paddingVertical: 3,
               }}
             >
-              <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
+              <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: s(12) }}>
                 {t("sidebar.emptyGroupHint")}
               </Text>
             </Pressable>
@@ -690,6 +734,7 @@ function GroupNodeView({
                 searchQuery={searchQuery}
                 onlyActive={onlyActive}
                 statsMap={statsMap}
+                getContainer={getContainer}
                 onToggleCollapse={onToggleCollapse}
                 onOpenProjectMenu={onOpenProjectMenu}
                 onOpenWorkspaceMenu={onOpenWorkspaceMenu}
@@ -707,6 +752,7 @@ function FlatProjectSection({
   view,
   searchQuery,
   onlyActive,
+  getContainer,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
 }: {
@@ -714,8 +760,9 @@ function FlatProjectSection({
   view: PluginSidebarViewProps;
   searchQuery: string;
   onlyActive: boolean;
-  onOpenProjectMenu: (project: PluginProjectSnapshot) => void;
-  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot) => void;
+  getContainer: () => unknown;
+  onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
+  onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
@@ -740,10 +787,15 @@ function FlatProjectSection({
   if (onlyActive && workspaces.length === 0) return null;
   if (q && !projectMatches && workspaces.length === 0) return null;
 
-  
+  const contextProps = getWebContextMenuProps(
+    (point) => onOpenProjectMenu(project, point),
+    getContainer,
+  );
+
   return (
     <View style={{ paddingBottom: 4 }}>
       <View
+        {...contextProps}
         style={{
           minHeight: s(32),
           paddingLeft: 10,
@@ -774,15 +826,15 @@ function FlatProjectSection({
             onPress={() => view.navigation.openProject(project.ref)}
             style={{ padding: 4, borderRadius: 4 }}
           >
-            <Icon name="Plus" size={14} color={view.theme.colors.foregroundMuted} />
+            <Icon name="Plus" size={s(14)} color={view.theme.colors.foregroundMuted} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("sidebar.a11yManageProject", { name: project.displayName })}
-            onPress={() => onOpenProjectMenu(project)}
+            onPress={(e) => onOpenProjectMenu(project, getPressAnchorPoint(e, getContainer))}
             style={{ padding: 4, borderRadius: 4 }}
           >
-            <Icon name="Ellipsis" size={14} color={view.theme.colors.foregroundMuted} />
+            <Icon name="Ellipsis" size={s(14)} color={view.theme.colors.foregroundMuted} />
           </Pressable>
         </View>
       </View>
@@ -793,6 +845,7 @@ function FlatProjectSection({
           reference={wsRef}
           view={view}
           depth={0}
+          getContainer={getContainer}
           onOpenMenu={onOpenWorkspaceMenu}
         />
       ))}
@@ -803,7 +856,7 @@ function FlatProjectSection({
           accessibilityLabel={t("sidebar.a11yNewWorkspaceIn", { name: project.displayName })}
           onPress={() => view.navigation.openProject(project.ref)}
           style={{
-            minHeight: 28,
+            minHeight: s(28),
             paddingLeft: 28,
             paddingRight: 10,
             paddingVertical: 3,
@@ -812,8 +865,8 @@ function FlatProjectSection({
             gap: 5,
           }}
         >
-          <Icon name="Plus" size={14} color={view.theme.colors.foregroundMuted} />
-          <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+          <Icon name="Plus" size={s(13)} color={view.theme.colors.foregroundMuted} />
+          <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: s(13), lineHeight: s(18) }}>
             {t("sidebar.newWorkspace")}
           </Text>
         </Pressable>
@@ -841,6 +894,7 @@ function ViewModeSwitcher({
     { mode: "flat", icon: "List", label: t("sidebar.viewFlatLabel") },
     { mode: "recent", icon: "Clock", label: t("sidebar.viewRecentLabel") },
   ];
+
   return (
     <View
       style={{
@@ -872,7 +926,7 @@ function ViewModeSwitcher({
           >
             <Icon
               name={opt.icon}
-              size={14}
+              size={13}
               color={active ? theme.colors.accent : theme.colors.foregroundMuted}
             />
           </Pressable>
@@ -882,9 +936,26 @@ function ViewModeSwitcher({
   );
 }
 
+type ActiveContextMenu =
+  | { kind: "project"; project: PluginProjectSnapshot; anchor: MenuAnchorPoint }
+  | { kind: "workspace"; workspace: PluginWorkspaceSnapshot; anchor: MenuAnchorPoint }
+  | { kind: "group"; group: VirtualGroup; anchor: MenuAnchorPoint };
+
+type RenameTarget =
+  | { kind: "project"; project: PluginProjectSnapshot }
+  | { kind: "workspace"; workspace: PluginWorkspaceSnapshot };
+
 export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const { t } = useTranslation(messages);
+  const paseo = usePaseo();
   const toast = useToast();
+  const deleteProject = useRpc(deleteProjectRpc);
+  const renameProject = useRpc(renameProjectRpc);
+
+  const containerRef = useRef<View | null>(null);
+  const [containerSize, setContainerSize] = useState({ width: 260, height: 640 });
+  const getContainer = useCallback(() => containerRef.current, []);
+
   const projectRefs = useProjects({ orderBy: "displayName" });
   const allWorkspaceRefs = useWorkspaces({ where: (item) => !item.background });
   const pinnedWorkspaces = useWorkspaces({
@@ -909,8 +980,12 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [contextMenu, setContextMenu] = useState<ActiveContextMenu | null>(null);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [addModalParent, setAddModalParent] = useState<PluginProjectSnapshot | null>(null);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<VirtualGroup | null>(null);
 
-  // Live project snapshots
   const projectMapRef = useRef<Map<string, PluginProjectSnapshot>>(new Map());
   const [projectSnapshots, setProjectSnapshots] = useState<PluginProjectSnapshot[]>([]);
 
@@ -930,7 +1005,6 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     [],
   );
 
-  // Live workspace snapshots (used for subtree status aggregation and filtering)
   const workspaceMapRef = useRef<Map<string, PluginWorkspaceSnapshot>>(new Map());
   const [workspaceSnapshots, setWorkspaceSnapshots] = useState<PluginWorkspaceSnapshot[]>([]);
 
@@ -1056,15 +1130,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
         toast.error(t("sidebar.toastSaveConfigFailed"));
       }
     },
-    [configSettings, toast],
+    [configSettings, t, toast],
   );
-
-  // Modal state
-  const [menuProject, setMenuProject] = useState<PluginProjectSnapshot | null>(null);
-  const [menuWorkspace, setMenuWorkspace] = useState<PluginWorkspaceSnapshot | null>(null);
-  const [addModalParent, setAddModalParent] = useState<PluginProjectSnapshot | null>(null);
-  const [groupModalOpen, setGroupModalOpen] = useState(false);
-  const [editingGroup, setEditingGroup] = useState<VirtualGroup | null>(null);
 
   const handleToggleCollapse = useCallback(
     (key: string) => {
@@ -1116,7 +1183,6 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     }));
   }, [saveUiState]);
 
-  // Listen to Command Center (Ctrl+K) UI events
   useEffect(() => {
     return subscribeUiCommand((cmd) => {
       switch (cmd.type) {
@@ -1141,7 +1207,6 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     async (childProjectId: string, parentProjectId: string) => {
       await saveConfig((curr) => {
         const nextGroupMap = { ...curr.groupByProjectId };
-        // Subprojects follow their parent's location rather than top-level group assignment
         delete nextGroupMap[childProjectId];
         return {
           ...curr,
@@ -1167,9 +1232,52 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
         }
         return { ...curr, parentByProjectId: nextMap };
       });
-      toast.show(t("sidebar.toastDetachedToRoot", { name: project.displayName }), { variant: "info" });
+      toast.show(t("sidebar.toastDetachedToRoot", { name: project.displayName }), {
+        variant: "info",
+      });
     },
-    [saveConfig, toast],
+    [saveConfig, t, toast],
+  );
+
+  const handleDeleteProject = useCallback(
+    async (project: PluginProjectSnapshot) => {
+      try {
+        await deleteProject({ projectId: project.ref.id });
+        const deletedId = project.ref.id;
+        await saveConfig((curr) => {
+          const grandParentId = curr.parentByProjectId[deletedId] ?? null;
+          const nextParents: Record<string, string | null> = {};
+          for (const [childId, parentId] of Object.entries(curr.parentByProjectId)) {
+            if (childId === deletedId) continue;
+            if (parentId === deletedId) {
+              if (grandParentId) {
+                nextParents[childId] = grandParentId;
+              }
+            } else {
+              nextParents[childId] = parentId;
+            }
+          }
+          const nextGroups = { ...curr.groupByProjectId };
+          delete nextGroups[deletedId];
+          return {
+            ...curr,
+            parentByProjectId: nextParents,
+            groupByProjectId: nextGroups,
+          };
+        });
+        if (activeFocusKey === project.ref.key) {
+          handleFocusKey(null);
+        }
+        toast.show(t("projectModal.toastProjectDeleted", { name: project.displayName }), {
+          variant: "info",
+        });
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : t("projectModal.toastProjectDeleteFailed"),
+        );
+      }
+    },
+    [activeFocusKey, deleteProject, handleFocusKey, saveConfig, t, toast],
   );
 
   const handleAssignGroup = useCallback(
@@ -1196,7 +1304,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
       }));
       toast.show(t("sidebar.toastGroupCreated", { name }), { variant: "success" });
     },
-    [saveConfig, toast],
+    [saveConfig, t, toast],
   );
 
   const handleRenameGroup = useCallback(
@@ -1208,7 +1316,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
       setEditingGroup((prev) => (prev && prev.id === groupId ? { ...prev, name } : prev));
       toast.show(t("sidebar.toastGroupRenamed"), { variant: "success" });
     },
-    [saveConfig, toast],
+    [saveConfig, t, toast],
   );
 
   const handleDeleteGroup = useCallback(
@@ -1229,7 +1337,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
       }
       toast.show(t("sidebar.toastGroupDeleted"), { variant: "info" });
     },
-    [activeFocusKey, handleFocusKey, saveConfig, toast],
+    [activeFocusKey, handleFocusKey, saveConfig, t, toast],
   );
 
   const handleToggleProjectInGroup = useCallback(
@@ -1247,15 +1355,204 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     [saveConfig],
   );
 
+  // Build floating context menu entries dynamically
+  const contextMenuEntries = useMemo<ContextMenuEntry[]>(() => {
+    if (!contextMenu) return [];
+
+    if (contextMenu.kind === "project") {
+      const { project } = contextMenu;
+      const isChild = Boolean(tree.parentKeyByKey.get(project.ref.key));
+      const isFocused = activeFocusKey === project.ref.key;
+      const currentGroupId = config.groupByProjectId[project.ref.id] ?? null;
+
+      const entries: ContextMenuEntry[] = [
+        {
+          type: "item",
+          id: "new-ws",
+          icon: "Plus",
+          label: t("projectModal.newWorkspace"),
+          tone: "accent",
+          onPress: () => view.navigation.openProject(project.ref),
+        },
+        {
+          type: "item",
+          id: "focus",
+          icon: "Crosshair",
+          label: isFocused ? t("projectModal.unfocus") : t("projectModal.focus"),
+          onPress: () => handleFocusKey(isFocused ? null : project.ref.key),
+        },
+        {
+          type: "item",
+          id: "add-sub",
+          icon: "FolderPlus",
+          label: t("projectModal.addSubproject"),
+          onPress: () => setAddModalParent(project),
+        },
+        {
+          type: "item",
+          id: "rename-project",
+          icon: "Pencil",
+          label: t("projectModal.renameProject"),
+          onPress: () => setRenameTarget({ kind: "project", project }),
+        },
+      ];
+
+      if (isChild) {
+        entries.push({
+          type: "item",
+          id: "detach",
+          icon: "ArrowUpLeft",
+          label: t("projectModal.detachToRoot"),
+          onPress: () => handleDetachToRoot(project),
+        });
+      } else if (config.groups.length > 0) {
+        entries.push(
+          { type: "separator", id: "sep-groups" },
+          { type: "heading", id: "head-groups", label: t("projectModal.virtualGroupHeading") },
+          {
+            type: "item",
+            id: "grp-none",
+            icon: "Layers",
+            label: t("projectModal.ungrouped"),
+            checked: currentGroupId === null,
+            onPress: () => handleAssignGroup(project.ref.id, null),
+          },
+          ...config.groups.map(
+            (g): ContextMenuEntry => ({
+              type: "item",
+              id: `grp-${g.id}`,
+              icon: "Layers",
+              label: g.name,
+              checked: currentGroupId === g.id,
+              onPress: () => handleAssignGroup(project.ref.id, g.id),
+            }),
+          ),
+        );
+      }
+
+      entries.push(
+        { type: "separator", id: "sep-danger" },
+        {
+          type: "item",
+          id: "delete-project",
+          icon: "Trash2",
+          label: t("projectModal.deleteProject"),
+          confirmLabel: t("projectModal.deleteProjectConfirm"),
+          tone: "danger",
+          onPress: () => handleDeleteProject(project),
+        },
+      );
+
+      return entries;
+    }
+
+    if (contextMenu.kind === "workspace") {
+      const { workspace } = contextMenu;
+      const isPinned = Boolean(workspace.pinnedAt);
+      return [
+        {
+          type: "item",
+          id: "pin",
+          icon: isPinned ? "PinOff" : "Pin",
+          label: isPinned ? t("workspaceModal.unpin") : t("workspaceModal.pin"),
+          onPress: async () => {
+            try {
+              await paseo.workspaces.ref(workspace.ref).setPinned(!isPinned);
+              toast.show(
+                isPinned ? t("workspaceModal.toastUnpinned") : t("workspaceModal.toastPinned"),
+                { variant: "success" },
+              );
+            } catch (err) {
+              toast.error(
+                err instanceof Error ? err.message : t("workspaceModal.toastActionFailed"),
+              );
+            }
+          },
+        },
+        {
+          type: "item",
+          id: "rename-ws",
+          icon: "Pencil",
+          label: t("workspaceModal.renameHeading"),
+          onPress: () => setRenameTarget({ kind: "workspace", workspace }),
+        },
+        { type: "separator", id: "sep-ws-danger" },
+        {
+          type: "item",
+          id: "archive-ws",
+          icon: "Archive",
+          label: t("workspaceModal.archive"),
+          confirmLabel: t("workspaceModal.archiveConfirm"),
+          tone: "danger",
+          onPress: async () => {
+            try {
+              await paseo.workspaces.ref(workspace.ref).archive();
+              toast.show(t("workspaceModal.toastArchived"), { variant: "info" });
+            } catch (err) {
+              toast.error(
+                err instanceof Error ? err.message : t("workspaceModal.toastArchiveFailed"),
+              );
+            }
+          },
+        },
+      ];
+    }
+
+    const { group } = contextMenu;
+    const gKey = makeGroupKey(group.id);
+    const isFocused = activeFocusKey === gKey;
+    return [
+      {
+        type: "item",
+        id: "focus-group",
+        icon: "Crosshair",
+        label: isFocused ? t("groupModal.unfocusGroup") : t("groupModal.focusGroup"),
+        onPress: () => handleFocusKey(isFocused ? null : gKey),
+      },
+      {
+        type: "item",
+        id: "edit-group",
+        icon: "Pencil",
+        label: t("groupModal.titleEdit", { name: group.name }),
+        onPress: () => {
+          setEditingGroup(group);
+          setGroupModalOpen(true);
+        },
+      },
+      { type: "separator", id: "sep-grp-danger" },
+      {
+        type: "item",
+        id: "delete-group",
+        icon: "Trash2",
+        label: t("groupModal.deleteGroup"),
+        confirmLabel: t("groupModal.deleteGroupConfirm"),
+        tone: "danger",
+        onPress: () => handleDeleteGroup(group.id),
+      },
+    ];
+  }, [
+    activeFocusKey,
+    config.groupByProjectId,
+    config.groups,
+    contextMenu,
+    handleAssignGroup,
+    handleDeleteGroup,
+    handleDeleteProject,
+    handleDetachToRoot,
+    handleFocusKey,
+    paseo,
+    t,
+    toast,
+    tree.parentKeyByKey,
+    view.navigation,
+  ]);
+
   const sortedFlatProjects = useMemo(
     () => [...projectSnapshots].sort((a, b) => a.displayName.localeCompare(b.displayName)),
     [projectSnapshots],
   );
 
-  const topLevelProjects = useMemo(
-    () => tree.roots.map((n) => n.project),
-    [tree.roots],
-  );
+  const topLevelProjects = useMemo(() => tree.roots.map((n) => n.project), [tree.roots]);
 
   const filteredGroups = useMemo(() => {
     return tree.groups
@@ -1304,514 +1601,616 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const effectiveRecent = q || onlyActive ? filteredRecentWorkspaces : recentWorkspaces;
 
   const headerTitle =
-    viewMode === "tree" ? t("sidebar.titleTree") : viewMode === "flat" ? t("sidebar.titleFlat") : t("sidebar.titleRecent");
+    viewMode === "tree"
+      ? t("sidebar.titleTree")
+      : viewMode === "flat"
+        ? t("sidebar.titleFlat")
+        : t("sidebar.titleRecent");
 
   const showSearchBar = searchOpen || Boolean(searchQuery);
 
+  const openProjectMenu = useCallback(
+    (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => {
+      setContextMenu({ kind: "project", project, anchor });
+    },
+    [],
+  );
+
+  const openWorkspaceMenu = useCallback(
+    (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => {
+      setContextMenu({ kind: "workspace", workspace, anchor });
+    },
+    [],
+  );
+
+  const openGroupMenu = useCallback((group: VirtualGroup, anchor: MenuAnchorPoint) => {
+    setContextMenu({ kind: "group", group, anchor });
+  }, []);
+
   return (
     <ScaleContext.Provider value={scaleFactor}>
-      <View style={{ flex: 1 }}>
-      {/* Invisible bridges for reactive project & workspace snapshots */}
-      {projectRefs.map((ref) => (
-        <ProjectSnapshotBridge
-          key={ref.key}
-          reference={ref}
-          onSnapshot={handleProjectSnapshot}
-        />
-      ))}
-      {allWorkspaceRefs.map((ref) => (
-        <WorkspaceSnapshotBridge
-          key={ref.key}
-          reference={ref}
-          onSnapshot={handleWorkspaceSnapshot}
-        />
-      ))}
-
-      {/* Top toolbar */}
       <View
-        style={{
-          paddingHorizontal: 10,
-          paddingTop: 8,
-          paddingBottom: 6,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 4,
-          borderBottomWidth: 1,
-          borderBottomColor: view.theme.colors.border,
+        ref={containerRef}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          setContainerSize((prev) =>
+            prev.width === width && prev.height === height ? prev : { width, height },
+          );
         }}
+        style={{ flex: 1, position: "relative" }}
       >
-        <Text
-          accessibilityRole="header"
-          numberOfLines={1}
-          style={{
-            color: view.theme.colors.foregroundMuted,
-            fontSize: 12,
-            fontWeight: "600",
-          }}
-        >
-          {headerTitle}
-        </Text>
-
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("sidebar.a11ySearch")}
-            accessibilityState={{ selected: showSearchBar }}
-            onPress={() => {
-              if (showSearchBar) {
-                setSearchQuery("");
-                setSearchOpen(false);
-              } else {
-                setSearchOpen(true);
-              }
-            }}
-            style={{
-              padding: 4,
-              borderRadius: 4,
-              backgroundColor: showSearchBar ? view.theme.colors.surface2 : undefined,
-            }}
-          >
-            <Icon
-              name="Search"
-              size={14}
-              color={showSearchBar ? view.theme.colors.accent : view.theme.colors.foregroundMuted}
-            />
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={onlyActive ? t("sidebar.a11yOnlyActiveOn") : t("sidebar.a11yOnlyActiveOff")}
-            accessibilityState={{ selected: onlyActive }}
-            onPress={handleToggleOnlyActive}
-            style={{
-              padding: 4,
-              borderRadius: 4,
-              backgroundColor: onlyActive ? view.theme.colors.surface2 : undefined,
-            }}
-          >
-            <Icon
-              name="Zap"
-              size={14}
-              color={onlyActive ? view.theme.colors.statusWarning : view.theme.colors.foregroundMuted}
-            />
-          </Pressable>
-
-          {viewMode === "tree" ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("sidebar.a11yCreateGroup")}
-              onPress={() => {
-                setEditingGroup(null);
-                setGroupModalOpen(true);
-              }}
-              style={{ padding: 4, borderRadius: 4 }}
-            >
-              <Icon name="Layers" size={14} color={view.theme.colors.foregroundMuted} />
-            </Pressable>
-          ) : null}
-
-          <ViewModeSwitcher
-            mode={viewMode}
-            onSelect={handleSelectViewMode}
-            theme={view.theme}
+        {projectRefs.map((ref) => (
+          <ProjectSnapshotBridge
+            key={ref.key}
+            reference={ref}
+            onSnapshot={handleProjectSnapshot}
           />
-        </View>
-      </View>
-
-      {/* Quick search bar */}
-      {showSearchBar ? (
-        <View
-          style={{
-            paddingHorizontal: 8,
-            paddingVertical: 6,
-            borderBottomWidth: 1,
-            borderBottomColor: view.theme.colors.border,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-          }}
-        >
-          <TextInput
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder={t("sidebar.searchPlaceholder")}
-            placeholderTextColor={view.theme.colors.foregroundMuted}
-            style={{
-              flex: 1,
-              backgroundColor: view.theme.colors.surface1,
-              borderWidth: 1,
-              borderColor: view.theme.colors.border,
-              borderRadius: 6,
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              color: view.theme.colors.foreground,
-              fontSize: 12,
-            }}
+        ))}
+        {allWorkspaceRefs.map((ref) => (
+          <WorkspaceSnapshotBridge
+            key={ref.key}
+            reference={ref}
+            onSnapshot={handleWorkspaceSnapshot}
           />
-          {searchQuery ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("sidebar.a11yClearSearch")}
-              onPress={() => setSearchQuery("")}
-              style={{ padding: 4 }}
-            >
-              <Icon name="X" size={14} color={view.theme.colors.foregroundMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
+        ))}
 
-      {/* Active filter hint */}
-      {onlyActive ? (
+        {/* Top toolbar */}
         <View
           style={{
             paddingHorizontal: 10,
-            paddingVertical: 4,
-            backgroundColor: view.theme.colors.surface1,
-            borderBottomWidth: 1,
-            borderBottomColor: view.theme.colors.border,
+            paddingTop: 8,
+            paddingBottom: 6,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-          }}
-        >
-          <Text style={{ color: view.theme.colors.statusWarning, fontSize: 12, fontWeight: "600" }}>
-            {t("sidebar.onlyActiveBanner")}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("sidebar.a11yClearOnlyActive")}
-            onPress={handleToggleOnlyActive}
-          >
-            <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>{t("sidebar.clear")}</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      {/* Focus breadcrumb (only in tree mode when focused) */}
-      {viewMode === "tree" && activeFocusKey ? (
-        <View
-          style={{
-            paddingHorizontal: 10,
-            paddingVertical: 7,
+            gap: 4,
             borderBottomWidth: 1,
             borderBottomColor: view.theme.colors.border,
-            backgroundColor: view.theme.colors.surface1,
-            gap: 4,
           }}
         >
+          <Text
+            accessibilityRole="header"
+            numberOfLines={1}
+            style={{
+              color: view.theme.colors.foregroundMuted,
+              fontSize: 12,
+              fontWeight: "600",
+            }}
+          >
+            {headerTitle}
+          </Text>
+
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.a11ySearch")}
+              accessibilityState={{ selected: showSearchBar }}
+              onPress={() => {
+                if (showSearchBar) {
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                } else {
+                  setSearchOpen(true);
+                }
+              }}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: showSearchBar ? view.theme.colors.surface2 : undefined,
+              }}
+            >
+              <Icon
+                name="Search"
+                size={14}
+                color={
+                  showSearchBar ? view.theme.colors.accent : view.theme.colors.foregroundMuted
+                }
+              />
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                onlyActive ? t("sidebar.a11yOnlyActiveOn") : t("sidebar.a11yOnlyActiveOff")
+              }
+              accessibilityState={{ selected: onlyActive }}
+              onPress={handleToggleOnlyActive}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: onlyActive ? view.theme.colors.surface2 : undefined,
+              }}
+            >
+              <Icon
+                name="Zap"
+                size={14}
+                color={
+                  onlyActive
+                    ? view.theme.colors.statusWarning
+                    : view.theme.colors.foregroundMuted
+                }
+              />
+            </Pressable>
+
+            {viewMode === "tree" ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("sidebar.a11yCreateGroup")}
+                onPress={() => {
+                  setEditingGroup(null);
+                  setGroupModalOpen(true);
+                }}
+                style={{ padding: 4, borderRadius: 4 }}
+              >
+                <Icon name="Layers" size={14} color={view.theme.colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+
+            <ViewModeSwitcher
+              mode={viewMode}
+              onSelect={handleSelectViewMode}
+              theme={view.theme}
+            />
+          </View>
+        </View>
+
+        {/* Quick search bar */}
+        {showSearchBar ? (
           <View
             style={{
+              paddingHorizontal: 8,
+              paddingVertical: 6,
+              borderBottomWidth: 1,
+              borderBottomColor: view.theme.colors.border,
               flexDirection: "row",
               alignItems: "center",
-              justifyContent: "space-between",
               gap: 6,
             }}
           >
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={t("sidebar.searchPlaceholder")}
+              placeholderTextColor={view.theme.colors.foregroundMuted}
+              style={{
+                flex: 1,
+                backgroundColor: view.theme.colors.surface1,
+                borderWidth: 1,
+                borderColor: view.theme.colors.border,
+                borderRadius: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                color: view.theme.colors.foreground,
+                fontSize: 12,
+              }}
+            />
+            {searchQuery ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("sidebar.a11yClearSearch")}
+                onPress={() => setSearchQuery("")}
+                style={{ padding: 4 }}
+              >
+                <Icon name="X" size={14} color={view.theme.colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* Active filter hint */}
+        {onlyActive ? (
+          <View
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              backgroundColor: view.theme.colors.surface1,
+              borderBottomWidth: 1,
+              borderBottomColor: view.theme.colors.border,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
+            <Text
+              style={{
+                color: view.theme.colors.statusWarning,
+                fontSize: 11,
+                fontWeight: "600",
+              }}
+            >
+              {t("sidebar.onlyActiveBanner")}
+            </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t("sidebar.a11yBackToAll")}
-              onPress={() => handleFocusKey(null)}
+              accessibilityLabel={t("sidebar.a11yClearOnlyActive")}
+              onPress={handleToggleOnlyActive}
+            >
+              <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 11 }}>
+                {t("sidebar.clear")}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Focus breadcrumb */}
+        {viewMode === "tree" && activeFocusKey ? (
+          <View
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              borderBottomWidth: 1,
+              borderBottomColor: view.theme.colors.border,
+              backgroundColor: view.theme.colors.surface1,
+              gap: 4,
+            }}
+          >
+            <View
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 4,
-                paddingVertical: 2,
+                justifyContent: "space-between",
+                gap: 6,
               }}
             >
-              <Icon name="ArrowLeft" size={14} color={view.theme.colors.accent} />
-              <Text style={{ color: view.theme.colors.accent, fontSize: 12, fontWeight: "600" }}>
-                {t("sidebar.allProjects")}
-              </Text>
-            </Pressable>
-
-            <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
-              {t("sidebar.focusMode")}
-            </Text>
-          </View>
-
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
-            {breadcrumb.map((item, idx) => {
-              const isLast = idx === breadcrumb.length - 1;
-              return (
-                <View
-                  key={item.key}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
-                >
-                  {idx > 0 ? (
-                    <Icon
-                      name="ChevronRight"
-                      size={13}
-                      color={view.theme.colors.foregroundMuted}
-                    />
-                  ) : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("sidebar.a11yFocusItem", { name: item.label })}
-                    disabled={isLast}
-                    onPress={() => handleFocusKey(item.key)}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        color: isLast
-                          ? view.theme.colors.foreground
-                          : view.theme.colors.foregroundMuted,
-                        fontSize: 12,
-                        fontWeight: isLast ? "600" : "400",
-                      }}
-                    >
-                      {item.label}
-                    </Text>
-                  </Pressable>
-                </View>
-              );
-            })}
-          </View>
-        </View>
-      ) : null}
-
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
-        {viewMode === "recent" ? (
-          effectiveRecent.length === 0 ? (
-            <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
-              <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
-                {onlyActive || q ? t("sidebar.emptyNoMatchWorkspaces") : t("sidebar.emptyRecent")}
-              </Text>
-            </View>
-          ) : (
-            <View style={{ gap: 2, paddingTop: 6 }}>
-              {effectiveRecent.map((wsRef) => (
-                <WorkspaceRow
-                  key={wsRef.key}
-                  reference={wsRef}
-                  view={view}
-                  depth={0}
-                  showProjectName
-                  onOpenMenu={setMenuWorkspace}
-                />
-              ))}
-            </View>
-          )
-        ) : (
-          <>
-            {effectivePinned.length > 0 ? (
-              <View style={{ paddingBottom: 6 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("sidebar.a11yBackToAll")}
+                onPress={() => handleFocusKey(null)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingVertical: 2,
+                }}
+              >
+                <Icon name="ArrowLeft" size={14} color={view.theme.colors.accent} />
                 <Text
-                  accessibilityRole="header"
-                  style={{
-                    color: view.theme.colors.foregroundMuted,
-                    fontSize: 12,
-                    paddingHorizontal: 12,
-                    paddingTop: 6,
-                    paddingBottom: 4,
-                  }}
+                  style={{ color: view.theme.colors.accent, fontSize: 12, fontWeight: "600" }}
                 >
-                  {t("sidebar.pinned")}
+                  {t("sidebar.allProjects")}
                 </Text>
-                {effectivePinned.map((wsRef) => (
+              </Pressable>
+
+              <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 11 }}>
+                {t("sidebar.focusMode")}
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+              {breadcrumb.map((item, idx) => {
+                const isLast = idx === breadcrumb.length - 1;
+                return (
+                  <View
+                    key={item.key}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+                  >
+                    {idx > 0 ? (
+                      <Icon
+                        name="ChevronRight"
+                        size={12}
+                        color={view.theme.colors.foregroundMuted}
+                      />
+                    ) : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("sidebar.a11yFocusItem", { name: item.label })}
+                      disabled={isLast}
+                      onPress={() => handleFocusKey(item.key)}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: isLast
+                            ? view.theme.colors.foreground
+                            : view.theme.colors.foregroundMuted,
+                          fontSize: 12,
+                          fontWeight: isLast ? "600" : "400",
+                        }}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
+          {viewMode === "recent" ? (
+            effectiveRecent.length === 0 ? (
+              <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
+                <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
+                  {onlyActive || q
+                    ? t("sidebar.emptyNoMatchWorkspaces")
+                    : t("sidebar.emptyRecent")}
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 2, paddingTop: 6 }}>
+                {effectiveRecent.map((wsRef) => (
                   <WorkspaceRow
                     key={wsRef.key}
                     reference={wsRef}
                     view={view}
                     depth={0}
-                    onOpenMenu={setMenuWorkspace}
+                    showProjectName
+                    getContainer={getContainer}
+                    onOpenMenu={openWorkspaceMenu}
                   />
                 ))}
               </View>
-            ) : null}
+            )
+          ) : (
+            <>
+              {effectivePinned.length > 0 ? (
+                <View style={{ paddingBottom: 6 }}>
+                  <Text
+                    accessibilityRole="header"
+                    style={{
+                      color: view.theme.colors.foregroundMuted,
+                      fontSize: 12,
+                      paddingHorizontal: 12,
+                      paddingTop: 6,
+                      paddingBottom: 4,
+                    }}
+                  >
+                    {t("sidebar.pinned")}
+                  </Text>
+                  {effectivePinned.map((wsRef) => (
+                    <WorkspaceRow
+                      key={wsRef.key}
+                      reference={wsRef}
+                      view={view}
+                      depth={0}
+                      getContainer={getContainer}
+                      onOpenMenu={openWorkspaceMenu}
+                    />
+                  ))}
+                </View>
+              ) : null}
 
-            {viewMode === "flat" ? (
-              sortedFlatProjects.length === 0 ? (
+              {viewMode === "flat" ? (
+                sortedFlatProjects.length === 0 ? (
+                  <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
+                    <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
+                      {t("sidebar.emptyProjects")}
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={{ gap: 2, paddingTop: 4 }}>
+                    {sortedFlatProjects.map((project) => (
+                      <FlatProjectSection
+                        key={project.ref.key}
+                        project={project}
+                        view={view}
+                        searchQuery={searchQuery}
+                        onlyActive={onlyActive}
+                        getContainer={getContainer}
+                        onOpenProjectMenu={openProjectMenu}
+                        onOpenWorkspaceMenu={openWorkspaceMenu}
+                      />
+                    ))}
+                  </View>
+                )
+              ) : focusedProjectNode ? (
+                <View style={{ gap: 2, paddingTop: 4 }}>
+                  {filteredFocusedProject.length === 0 ? (
+                    <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
+                      <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
+                        {t("sidebar.emptyFocusedSubtree")}
+                      </Text>
+                    </View>
+                  ) : (
+                    filteredFocusedProject.map((node) => (
+                      <ProjectNodeView
+                        key={node.project.ref.key}
+                        node={node}
+                        depth={0}
+                        view={view}
+                        collapsedSet={collapsedSet}
+                        forceExpand={forceExpand}
+                        focusedKey={activeFocusKey}
+                        searchQuery={searchQuery}
+                        onlyActive={onlyActive}
+                        statsMap={statsMap}
+                        getContainer={getContainer}
+                        onToggleCollapse={handleToggleCollapse}
+                        onOpenProjectMenu={openProjectMenu}
+                        onOpenWorkspaceMenu={openWorkspaceMenu}
+                      />
+                    ))
+                  )}
+                </View>
+              ) : focusedGroupNode ? (
+                <View style={{ gap: 2, paddingTop: 4 }}>
+                  {filteredFocusedGroupProjects.length === 0 ? (
+                    <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
+                      <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
+                        {t("sidebar.emptyFocusedGroup")}
+                      </Text>
+                    </View>
+                  ) : (
+                    filteredFocusedGroupProjects.map((node) => (
+                      <ProjectNodeView
+                        key={node.project.ref.key}
+                        node={node}
+                        depth={0}
+                        view={view}
+                        collapsedSet={collapsedSet}
+                        forceExpand={forceExpand}
+                        focusedKey={activeFocusKey}
+                        searchQuery={searchQuery}
+                        onlyActive={onlyActive}
+                        statsMap={statsMap}
+                        getContainer={getContainer}
+                        onToggleCollapse={handleToggleCollapse}
+                        onOpenProjectMenu={openProjectMenu}
+                        onOpenWorkspaceMenu={openWorkspaceMenu}
+                      />
+                    ))
+                  )}
+                </View>
+              ) : filteredGroups.length === 0 && filteredUngroupedRoots.length === 0 ? (
                 <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
                   <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
-                    {t("sidebar.emptyProjects")}
+                    {onlyActive || q ? t("sidebar.emptyNoMatch") : t("sidebar.emptyProjects")}
                   </Text>
                 </View>
               ) : (
                 <View style={{ gap: 2, paddingTop: 4 }}>
-                  {sortedFlatProjects.map((project) => (
-                    <FlatProjectSection
-                      key={project.ref.key}
-                      project={project}
+                  {filteredGroups.map(({ gNode, filteredProjects }) => (
+                    <GroupNodeView
+                      key={gNode.key}
+                      groupNode={gNode}
+                      filteredProjects={filteredProjects}
                       view={view}
+                      collapsedSet={collapsedSet}
+                      forceExpand={forceExpand}
+                      focusedKey={activeFocusKey}
                       searchQuery={searchQuery}
                       onlyActive={onlyActive}
-                      onOpenProjectMenu={setMenuProject}
-                      onOpenWorkspaceMenu={setMenuWorkspace}
+                      statsMap={statsMap}
+                      getContainer={getContainer}
+                      onToggleCollapse={handleToggleCollapse}
+                      onOpenGroupMenu={openGroupMenu}
+                      onOpenGroupModal={(group) => {
+                        setEditingGroup(group);
+                        setGroupModalOpen(true);
+                      }}
+                      onOpenProjectMenu={openProjectMenu}
+                      onOpenWorkspaceMenu={openWorkspaceMenu}
+                    />
+                  ))}
+
+                  {filteredUngroupedRoots.map((rootNode) => (
+                    <ProjectNodeView
+                      key={rootNode.project.ref.key}
+                      node={rootNode}
+                      depth={0}
+                      view={view}
+                      collapsedSet={collapsedSet}
+                      forceExpand={forceExpand}
+                      focusedKey={activeFocusKey}
+                      searchQuery={searchQuery}
+                      onlyActive={onlyActive}
+                      statsMap={statsMap}
+                      getContainer={getContainer}
+                      onToggleCollapse={handleToggleCollapse}
+                      onOpenProjectMenu={openProjectMenu}
+                      onOpenWorkspaceMenu={openWorkspaceMenu}
                     />
                   ))}
                 </View>
-              )
-            ) : focusedProjectNode ? (
-              <View style={{ gap: 2, paddingTop: 4 }}>
-                {filteredFocusedProject.length === 0 ? (
-                  <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
-                    <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
-                      {t("sidebar.emptyFocusedSubtree")}
-                    </Text>
-                  </View>
-                ) : (
-                  filteredFocusedProject.map((node) => (
-                    <ProjectNodeView
-                      key={node.project.ref.key}
-                      node={node}
-                      depth={0}
-                      view={view}
-                      collapsedSet={collapsedSet}
-                      forceExpand={forceExpand}
-                      focusedKey={activeFocusKey}
-                      searchQuery={searchQuery}
-                      onlyActive={onlyActive}
-                      statsMap={statsMap}
-                      onToggleCollapse={handleToggleCollapse}
-                      onOpenProjectMenu={setMenuProject}
-                      onOpenWorkspaceMenu={setMenuWorkspace}
-                    />
-                  ))
-                )}
-              </View>
-            ) : focusedGroupNode ? (
-              <View style={{ gap: 2, paddingTop: 4 }}>
-                {filteredFocusedGroupProjects.length === 0 ? (
-                  <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
-                    <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
-                      {t("sidebar.emptyFocusedGroup")}
-                    </Text>
-                  </View>
-                ) : (
-                  filteredFocusedGroupProjects.map((node) => (
-                    <ProjectNodeView
-                      key={node.project.ref.key}
-                      node={node}
-                      depth={0}
-                      view={view}
-                      collapsedSet={collapsedSet}
-                      forceExpand={forceExpand}
-                      focusedKey={activeFocusKey}
-                      searchQuery={searchQuery}
-                      onlyActive={onlyActive}
-                      statsMap={statsMap}
-                      onToggleCollapse={handleToggleCollapse}
-                      onOpenProjectMenu={setMenuProject}
-                      onOpenWorkspaceMenu={setMenuWorkspace}
-                    />
-                  ))
-                )}
-              </View>
-            ) : filteredGroups.length === 0 && filteredUngroupedRoots.length === 0 ? (
-              <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
-                <Text style={{ color: view.theme.colors.foregroundMuted, fontSize: 13 }}>
-                  {onlyActive || q
-                    ? t("sidebar.emptyNoMatch")
-                    : t("sidebar.emptyProjects")}
-                </Text>
-              </View>
-            ) : (
-              <View style={{ gap: 2, paddingTop: 4 }}>
-                {filteredGroups.map(({ gNode, filteredProjects }) => (
-                  <GroupNodeView
-                    key={gNode.key}
-                    groupNode={gNode}
-                    filteredProjects={filteredProjects}
-                    view={view}
-                    collapsedSet={collapsedSet}
-                    forceExpand={forceExpand}
-                    focusedKey={activeFocusKey}
-                    searchQuery={searchQuery}
-                    onlyActive={onlyActive}
-                    statsMap={statsMap}
-                    onToggleCollapse={handleToggleCollapse}
-                    onOpenGroupMenu={(group) => {
-                      setEditingGroup(group);
-                      setGroupModalOpen(true);
-                    }}
-                    onOpenProjectMenu={setMenuProject}
-                    onOpenWorkspaceMenu={setMenuWorkspace}
-                  />
-                ))}
+              )}
+            </>
+          )}
+        </ScrollView>
 
-                {filteredUngroupedRoots.map((rootNode) => (
-                  <ProjectNodeView
-                    key={rootNode.project.ref.key}
-                    node={rootNode}
-                    depth={0}
-                    view={view}
-                    collapsedSet={collapsedSet}
-                    forceExpand={forceExpand}
-                    focusedKey={activeFocusKey}
-                    searchQuery={searchQuery}
-                    onlyActive={onlyActive}
-                    statsMap={statsMap}
-                    onToggleCollapse={handleToggleCollapse}
-                    onOpenProjectMenu={setMenuProject}
-                    onOpenWorkspaceMenu={setMenuWorkspace}
-                  />
-                ))}
-              </View>
-            )}
-          </>
-        )}
-      </ScrollView>
+        {/* Lightweight floating context menu */}
+        <FloatingContextMenu
+          open={Boolean(contextMenu)}
+          anchor={contextMenu?.anchor ?? { x: 16, y: 72 }}
+          containerSize={containerSize}
+          entries={contextMenuEntries}
+          theme={view.theme}
+          onClose={() => setContextMenu(null)}
+        />
 
-      {/* Modals */}
-      <ProjectActionsModal
-        project={menuProject}
-        isChild={Boolean(menuProject && tree.parentKeyByKey.get(menuProject.ref.key))}
-        isFocused={Boolean(menuProject && activeFocusKey === menuProject.ref.key)}
-        currentGroupId={menuProject ? config.groupByProjectId[menuProject.ref.id] ?? null : null}
-        groups={config.groups}
-        theme={view.theme}
-        onClose={() => setMenuProject(null)}
-        onNewWorkspace={(proj) => view.navigation.openProject(proj.ref)}
-        onToggleFocus={(proj) =>
-          handleFocusKey(activeFocusKey === proj.ref.key ? null : proj.ref.key)
-        }
-        onOpenAddSubproject={(proj) => setAddModalParent(proj)}
-        onDetachToRoot={handleDetachToRoot}
-        onAssignGroup={handleAssignGroup}
-      />
+        {/* Input-only modals */}
+        <RenameModal
+          open={Boolean(renameTarget)}
+          title={
+            renameTarget?.kind === "project"
+              ? t("projectModal.renameProjectTitle")
+              : t("workspaceModal.renameHeading")
+          }
+          subtitle={
+            renameTarget?.kind === "project"
+              ? renameTarget.project.rootPath
+              : renameTarget?.kind === "workspace"
+                ? t("workspaceModal.metaProject", {
+                    project: renameTarget.workspace.projectDisplayName,
+                  })
+                : undefined
+          }
+          initialValue={
+            renameTarget?.kind === "project"
+              ? renameTarget.project.displayName
+              : renameTarget?.kind === "workspace"
+                ? renameTarget.workspace.title ?? renameTarget.workspace.name
+                : ""
+          }
+          placeholder={
+            renameTarget?.kind === "project"
+              ? t("projectModal.renameProjectPlaceholder")
+              : t("workspaceModal.renamePlaceholder")
+          }
+          theme={view.theme}
+          onClose={() => setRenameTarget(null)}
+          onSubmit={async (nextName) => {
+            if (!renameTarget) return;
+            if (renameTarget.kind === "project") {
+              try {
+                await renameProject({
+                  projectId: renameTarget.project.ref.id,
+                  name: nextName,
+                });
+                toast.show(
+                  nextName
+                    ? t("projectModal.toastProjectRenamed")
+                    : t("projectModal.toastProjectResetName"),
+                  { variant: "success" },
+                );
+              } catch (err) {
+                toast.error(
+                  err instanceof Error ? err.message : t("projectModal.toastProjectRenameFailed"),
+                );
+              }
+            } else {
+              try {
+                await paseo.workspaces.ref(renameTarget.workspace.ref).setTitle(nextName);
+                toast.show(
+                  nextName ? t("workspaceModal.toastRenamed") : t("workspaceModal.toastResetName"),
+                  { variant: "success" },
+                );
+              } catch (err) {
+                toast.error(
+                  err instanceof Error ? err.message : t("workspaceModal.toastRenameFailed"),
+                );
+              }
+            }
+          }}
+        />
 
-      <WorkspaceActionsModal
-        workspace={menuWorkspace}
-        theme={view.theme}
-        onClose={() => setMenuWorkspace(null)}
-      />
+        <ManageSubprojectModal
+          open={Boolean(addModalParent)}
+          onOpenChange={(open) => {
+            if (!open) setAddModalParent(null);
+          }}
+          parentProject={addModalParent}
+          allProjects={projectSnapshots}
+          parentKeyByKey={tree.parentKeyByKey}
+          autoScanSubdirs={config.autoScanSubdirs}
+          theme={view.theme}
+          onAttachProjectId={handleAttachProjectId}
+        />
 
-      <ManageSubprojectModal
-        open={Boolean(addModalParent)}
-        onOpenChange={(open) => {
-          if (!open) setAddModalParent(null);
-        }}
-        parentProject={addModalParent}
-        allProjects={projectSnapshots}
-        parentKeyByKey={tree.parentKeyByKey}
-        autoScanSubdirs={config.autoScanSubdirs}
-        theme={view.theme}
-        onAttachProjectId={handleAttachProjectId}
-      />
-
-      <GroupModal
-        open={groupModalOpen}
-        group={editingGroup}
-        isFocused={Boolean(editingGroup && activeFocusKey === makeGroupKey(editingGroup.id))}
-        topLevelProjects={topLevelProjects}
-        groupByProjectId={config.groupByProjectId}
-        theme={view.theme}
-        onClose={() => {
-          setGroupModalOpen(false);
-          setEditingGroup(null);
-        }}
-        onCreateGroup={handleCreateGroup}
-        onRenameGroup={handleRenameGroup}
-        onDeleteGroup={handleDeleteGroup}
-        onToggleFocusGroup={(groupId) => {
-          const key = makeGroupKey(groupId);
-          handleFocusKey(activeFocusKey === key ? null : key);
-        }}
-        onToggleProjectInGroup={handleToggleProjectInGroup}
-      />
+        <GroupModal
+          open={groupModalOpen}
+          group={editingGroup}
+          topLevelProjects={topLevelProjects}
+          groupByProjectId={config.groupByProjectId}
+          theme={view.theme}
+          onClose={() => {
+            setGroupModalOpen(false);
+            setEditingGroup(null);
+          }}
+          onCreateGroup={handleCreateGroup}
+          onRenameGroup={handleRenameGroup}
+          onToggleProjectInGroup={handleToggleProjectInGroup}
+        />
       </View>
     </ScaleContext.Provider>
   );
