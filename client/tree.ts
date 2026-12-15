@@ -316,6 +316,47 @@ export function isActiveWorkspace(ws: PluginWorkspaceSnapshot): boolean {
   );
 }
 
+/**
+ * Reuses the previous array for a key when its contents are unchanged, so
+ * memoized rows skip rendering on unrelated workspace updates.
+ */
+export function reuseUnchangedEntries<V>(
+  previous: ReadonlyMap<string, readonly V[]> | null,
+  next: Map<string, V[]>,
+): Map<string, V[]> {
+  if (!previous) return next;
+  const result = new Map<string, V[]>();
+  for (const [key, list] of next) {
+    const prev = previous.get(key);
+    const unchanged =
+      prev !== undefined &&
+      prev.length === list.length &&
+      list.every((item, index) => prev[index] === item);
+    result.set(key, unchanged ? (prev as V[]) : list);
+  }
+  return result;
+}
+
+/** Reuses the previous stats object for a key when every count is unchanged. */
+export function reuseUnchangedStats(
+  previous: ReadonlyMap<string, SubtreeStats> | null,
+  next: Map<string, SubtreeStats>,
+): Map<string, SubtreeStats> {
+  if (!previous) return next;
+  const result = new Map<string, SubtreeStats>();
+  for (const [key, stat] of next) {
+    const prev = previous.get(key);
+    const unchanged =
+      prev !== undefined &&
+      prev.total === stat.total &&
+      prev.running === stat.running &&
+      prev.needsInput === stat.needsInput &&
+      prev.failed === stat.failed;
+    result.set(key, unchanged ? prev : stat);
+  }
+  return result;
+}
+
 export function getSubtreeProjectKeys(
   tree: ProjectTreeResult,
   focusKey: string,
