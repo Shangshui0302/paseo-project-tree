@@ -55,12 +55,12 @@ export function FloatingContextMenu({
 
   if (!open || entries.length === 0) return null;
 
-  const menuWidth = Math.min(212, Math.max(168, containerSize.width - 16));
+  const menuWidth = Math.min(228, Math.max(184, containerSize.width - 16));
   const estimatedHeight = entries.reduce((sum, entry) => {
     if (entry.type === "separator") return sum + 9;
-    if (entry.type === "heading") return sum + 22;
-    return sum + 30;
-  }, 12);
+    if (entry.type === "heading") return sum + 24;
+    return sum + 32;
+  }, 16);
 
   const maxLeft = Math.max(8, containerSize.width - menuWidth - 8);
   const left = Math.min(Math.max(8, anchor.x), maxLeft);
@@ -102,14 +102,14 @@ export function FloatingContextMenu({
           backgroundColor: theme.colors.surface1,
           borderWidth: 1,
           borderColor: theme.colors.border,
-          borderRadius: 8,
-          paddingVertical: 4,
-          paddingHorizontal: 4,
+          borderRadius: 10,
+          paddingVertical: 6,
+          paddingHorizontal: 6,
           shadowColor: "#000000",
-          shadowOpacity: 0.32,
-          shadowRadius: 12,
-          shadowOffset: { width: 0, height: 6 },
-          elevation: 8,
+          shadowOpacity: 0.36,
+          shadowRadius: 16,
+          shadowOffset: { width: 0, height: 8 },
+          elevation: 10,
         }}
       >
         {entries.map((entry) => {
@@ -175,26 +175,26 @@ export function FloatingContextMenu({
                 }
               }}
               style={{
-                minHeight: 28,
-                paddingHorizontal: 8,
-                paddingVertical: 5,
-                borderRadius: 5,
+                minHeight: 32,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 6,
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 8,
+                gap: 10,
                 backgroundColor: isConfirming ? theme.colors.surface2 : undefined,
                 opacity: busy || entry.disabled ? 0.5 : 1,
               }}
             >
-              <Icon name={entry.icon} size={14} color={color} />
+              <Icon name={entry.icon} size={15} color={color} />
               <Text
                 numberOfLines={1}
                 style={{
                   flex: 1,
                   color,
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: isConfirming ? "600" : "400",
-                  lineHeight: 16,
+                  lineHeight: 18,
                 }}
               >
                 {label}

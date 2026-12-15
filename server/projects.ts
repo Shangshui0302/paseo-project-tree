@@ -2,10 +2,11 @@ import { access, mkdir, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
-import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
+import { execCommand, spawnProcess, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import type {
   deleteProjectRpc,
   listSubdirectoriesRpc,
+  openInFileManagerRpc,
   registerProjectRpc,
   renameProjectRpc,
 } from "../shared/rpc";
@@ -152,4 +153,26 @@ export async function renameProject({ projectId, name }: RpcInput<typeof renameP
     });
   }
   return { projectId };
+}
+
+export async function openInFileManager({ targetPath }: RpcInput<typeof openInFileManagerRpc>) {
+  const resolved = normalizePath(targetPath);
+  const info = await stat(resolved);
+  if (!info.isDirectory()) {
+    throw new Error(`Path is not a directory: ${resolved}`);
+  }
+
+  const command =
+    process.platform === "darwin"
+      ? "open"
+      : process.platform === "win32"
+        ? "explorer"
+        : "xdg-open";
+
+  const child = spawnProcess(command, [resolved], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+  return { opened: true };
 }

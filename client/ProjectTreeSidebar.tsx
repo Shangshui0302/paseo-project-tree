@@ -16,7 +16,7 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   createContext,
   useCallback,
@@ -27,7 +27,7 @@ import {
   useState,
 } from "react";
 import { Pressable, Text, View } from "react-native";
-import { deleteProjectRpc, renameProjectRpc } from "../shared/rpc";
+import { deleteProjectRpc, openInFileManagerRpc, renameProjectRpc } from "../shared/rpc";
 import {
   DEFAULT_TREE_CONFIG,
   DEFAULT_TREE_UI_STATE,
@@ -951,6 +951,30 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const toast = useToast();
   const deleteProject = useRpc(deleteProjectRpc);
   const renameProject = useRpc(renameProjectRpc);
+  const openInFileManager = useRpc(openInFileManagerRpc);
+
+  const handleCopy = useCallback(
+    async (value: string, successMessage: string) => {
+      try {
+        await copyText(value);
+        toast.show(successMessage, { variant: "success" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("projectModal.toastCopyFailed"));
+      }
+    },
+    [t, toast],
+  );
+
+  const handleOpenFolder = useCallback(
+    async (targetPath: string) => {
+      try {
+        await openInFileManager({ targetPath });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("projectModal.toastOpenFolderFailed"));
+      }
+    },
+    [openInFileManager, t, toast],
+  );
 
   const containerRef = useRef<View | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 260, height: 640 });
@@ -1395,6 +1419,20 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           label: t("projectModal.renameProject"),
           onPress: () => setRenameTarget({ kind: "project", project }),
         },
+        {
+          type: "item",
+          id: "copy-project-path",
+          icon: "Copy",
+          label: t("projectModal.copyPath"),
+          onPress: () => handleCopy(project.rootPath, t("projectModal.toastCopiedPath")),
+        },
+        {
+          type: "item",
+          id: "open-project-folder",
+          icon: "FolderOpen",
+          label: t("projectModal.openInFileManager"),
+          onPress: () => handleOpenFolder(project.rootPath),
+        },
       ];
 
       if (isChild) {
@@ -1449,7 +1487,35 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     if (contextMenu.kind === "workspace") {
       const { workspace } = contextMenu;
       const isPinned = Boolean(workspace.pinnedAt);
-      return [
+      const wsEntries: ContextMenuEntry[] = [
+        {
+          type: "item",
+          id: "copy-ws-path",
+          icon: "Copy",
+          label: t("projectModal.copyPath"),
+          onPress: () => handleCopy(workspace.directory, t("projectModal.toastCopiedPath")),
+        },
+      ];
+
+      if (workspace.branch) {
+        const branchName = workspace.branch;
+        wsEntries.push({
+          type: "item",
+          id: "copy-ws-branch",
+          icon: "Copy",
+          label: t("projectModal.copyBranch"),
+          onPress: () => handleCopy(branchName, t("projectModal.toastCopiedBranch")),
+        });
+      }
+
+      wsEntries.push(
+        {
+          type: "item",
+          id: "rename-ws",
+          icon: "Pencil",
+          label: t("workspaceModal.renameHeading"),
+          onPress: () => setRenameTarget({ kind: "workspace", workspace }),
+        },
         {
           type: "item",
           id: "pin",
@@ -1471,10 +1537,10 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
         },
         {
           type: "item",
-          id: "rename-ws",
-          icon: "Pencil",
-          label: t("workspaceModal.renameHeading"),
-          onPress: () => setRenameTarget({ kind: "workspace", workspace }),
+          id: "open-ws-folder",
+          icon: "FolderOpen",
+          label: t("projectModal.openInFileManager"),
+          onPress: () => handleOpenFolder(workspace.directory),
         },
         { type: "separator", id: "sep-ws-danger" },
         {
@@ -1495,7 +1561,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
             }
           },
         },
-      ];
+      );
+
+      return wsEntries;
     }
 
     const { group } = contextMenu;
@@ -1536,10 +1604,12 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     config.groups,
     contextMenu,
     handleAssignGroup,
+    handleCopy,
     handleDeleteGroup,
     handleDeleteProject,
     handleDetachToRoot,
     handleFocusKey,
+    handleOpenFolder,
     paseo,
     t,
     toast,

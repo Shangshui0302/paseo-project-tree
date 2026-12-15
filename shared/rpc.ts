@@ -54,3 +54,13 @@ export const renameProjectRpc = defineRpc({
     projectId: z.string(),
   }),
 });
+
+export const openInFileManagerRpc = defineRpc({
+  name: "project-tree.open-in-file-manager",
+  input: z.object({
+    targetPath: z.string().min(1),
+  }),
+  output: z.object({
+    opened: z.boolean(),
+  }),
+});
