@@ -9,6 +9,7 @@ Enable plugins on your Paseo daemon, then select Project Tree under Settings > S
 ## Capabilities, settings, and limits
 
 - Sidebar view modes: switch inline between Tree, Flat, and Recent workspaces views, with device-local persistence.
+- Sidebar menu: right-click the sidebar list, or tap the header ellipsis, for a native-style menu with search, active-workspaces-only, and background-project toggles plus virtual group creation.
 - Focus mode: focus on any project subtree or virtual group with a breadcrumb bar to navigate back up or return to all projects.
 - Quick filtering: filter by project name, path, or workspace title, and toggle active or attention-needed workspaces only.
 - Background projects toggle: show or hide projects whose workspaces are all background (for example a Bots chat project), including those background workspaces. Off by default, matching Paseo's native sidebar.

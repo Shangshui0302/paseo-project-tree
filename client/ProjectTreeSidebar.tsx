@@ -61,6 +61,7 @@ import { subscribeUiCommand } from "./uiEvents";
 import {
   getPressAnchorPoint,
   type MenuAnchorPoint,
+  useWebContextMenuRef,
   useWebHoverCard,
   useWebRowInteractionsRef,
   type WebRectLike,
@@ -1091,6 +1092,7 @@ function ViewModeSwitcher({
 }
 
 type ActiveContextMenu =
+  | { kind: "sidebar"; anchor: MenuAnchorPoint }
   | { kind: "project"; project: PluginProjectSnapshot; anchor: MenuAnchorPoint }
   | { kind: "workspace"; workspace: PluginWorkspaceSnapshot; anchor: MenuAnchorPoint }
   | { kind: "group"; group: VirtualGroup; anchor: MenuAnchorPoint };
@@ -1173,6 +1175,15 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const [addModalParent, setAddModalParent] = useState<PluginProjectSnapshot | null>(null);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<VirtualGroup | null>(null);
+
+  const openSidebarMenu = useCallback((anchor: MenuAnchorPoint) => {
+    setContextMenu({ kind: "sidebar", anchor });
+  }, []);
+
+  // Right-click the list background on desktop/web to open the sidebar menu,
+  // like the native Paseo sidebar. No-op on iOS/Android, where the header's
+  // ellipsis button opens the same menu.
+  const listMenuRef = useWebContextMenuRef(openSidebarMenu, getContainer);
 
   const projectMapRef = useRef<Map<string, PluginProjectSnapshot>>(new Map());
   const [projectSnapshots, setProjectSnapshots] = useState<PluginProjectSnapshot[]>([]);
@@ -1422,6 +1433,12 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     [saveUiState, viewMode],
   );
 
+  const handleToggleSearch = useCallback(() => {
+    const visible = searchOpen || searchQuery.length > 0;
+    if (visible) setSearchQuery("");
+    setSearchOpen(!visible);
+  }, [searchOpen, searchQuery]);
+
   const handleToggleOnlyActive = useCallback(() => {
     void saveUiState((curr) => ({
       ...curr,
@@ -1631,6 +1648,56 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   // Build floating context menu entries dynamically
   const contextMenuEntries = useMemo<ContextMenuEntry[]>(() => {
     if (!contextMenu) return [];
+
+    if (contextMenu.kind === "sidebar") {
+      const entries: ContextMenuEntry[] = [
+        {
+          type: "item",
+          id: "sidebar-search",
+          icon: "Search",
+          label: t("sidebar.menuSearch"),
+          checked: searchOpen || searchQuery.length > 0,
+          keepOpen: true,
+          onPress: handleToggleSearch,
+        },
+        {
+          type: "item",
+          id: "sidebar-only-active",
+          icon: "Zap",
+          label: t("sidebar.menuOnlyActive"),
+          checked: onlyActive,
+          keepOpen: true,
+          onPress: handleToggleOnlyActive,
+        },
+        {
+          type: "item",
+          id: "sidebar-background-projects",
+          icon: "Bot",
+          label: t("sidebar.menuBackgroundProjects"),
+          checked: showBackground,
+          keepOpen: true,
+          onPress: handleToggleBackgroundProjects,
+        },
+      ];
+
+      if (viewMode === "tree") {
+        entries.push(
+          { type: "separator", id: "sidebar-sep-actions" },
+          {
+            type: "item",
+            id: "sidebar-create-group",
+            icon: "Layers",
+            label: t("sidebar.menuCreateGroup"),
+            onPress: () => {
+              setEditingGroup(null);
+              setGroupModalOpen(true);
+            },
+          },
+        );
+      }
+
+      return entries;
+    }
 
     if (contextMenu.kind === "project") {
       const { project } = contextMenu;
@@ -1872,11 +1939,19 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     handleFocusKey,
     handleOpenFolder,
     handleResetWorkspaceProject,
+    handleToggleBackgroundProjects,
+    handleToggleOnlyActive,
+    handleToggleSearch,
+    onlyActive,
     paseo,
+    searchOpen,
+    searchQuery,
+    showBackground,
     t,
     toast,
     tree.parentKeyByKey,
     view.navigation,
+    viewMode,
   ]);
 
   const sortedFlatProjects = useMemo(
@@ -2070,100 +2145,20 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           </Text>
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("sidebar.a11ySearch")}
-              accessibilityState={{ selected: showSearchBar }}
-              onPress={() => {
-                if (showSearchBar) {
-                  setSearchQuery("");
-                  setSearchOpen(false);
-                } else {
-                  setSearchOpen(true);
-                }
-              }}
-              style={{
-                padding: 4,
-                borderRadius: 4,
-                backgroundColor: showSearchBar ? view.theme.colors.surface2 : undefined,
-              }}
-            >
-              <Icon
-                name="Search"
-                size={14}
-                color={
-                  showSearchBar ? view.theme.colors.accent : view.theme.colors.foregroundMuted
-                }
-              />
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                onlyActive ? t("sidebar.a11yOnlyActiveOn") : t("sidebar.a11yOnlyActiveOff")
-              }
-              accessibilityState={{ selected: onlyActive }}
-              onPress={handleToggleOnlyActive}
-              style={{
-                padding: 4,
-                borderRadius: 4,
-                backgroundColor: onlyActive ? view.theme.colors.surface2 : undefined,
-              }}
-            >
-              <Icon
-                name="Zap"
-                size={14}
-                color={
-                  onlyActive
-                    ? view.theme.colors.statusWarning
-                    : view.theme.colors.foregroundMuted
-                }
-              />
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                showBackground
-                  ? t("sidebar.a11yBackgroundProjectsOn")
-                  : t("sidebar.a11yBackgroundProjectsOff")
-              }
-              accessibilityState={{ selected: showBackground }}
-              onPress={handleToggleBackgroundProjects}
-              style={{
-                padding: 4,
-                borderRadius: 4,
-                backgroundColor: showBackground ? view.theme.colors.surface2 : undefined,
-              }}
-            >
-              <Icon
-                name="Bot"
-                size={14}
-                color={
-                  showBackground ? view.theme.colors.accent : view.theme.colors.foregroundMuted
-                }
-              />
-            </Pressable>
-
-            {viewMode === "tree" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("sidebar.a11yCreateGroup")}
-                onPress={() => {
-                  setEditingGroup(null);
-                  setGroupModalOpen(true);
-                }}
-                style={{ padding: 4, borderRadius: 4 }}
-              >
-                <Icon name="Layers" size={14} color={view.theme.colors.foregroundMuted} />
-              </Pressable>
-            ) : null}
-
             <ViewModeSwitcher
               mode={viewMode}
               onSelect={handleSelectViewMode}
               theme={view.theme}
             />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.a11ySidebarMenu")}
+              onPress={(e) => openSidebarMenu(getPressAnchorPoint(e, getContainer))}
+              style={{ padding: 4, borderRadius: 4 }}
+            >
+              <Icon name="Ellipsis" size={14} color={view.theme.colors.foregroundMuted} />
+            </Pressable>
           </View>
         </View>
 
@@ -2330,12 +2325,13 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           </View>
         ) : null}
 
-        <ScrollView
-          style={{ flex: 1 }}
-          contentContainerStyle={{ paddingBottom: 16 }}
-          onScrollBeginDrag={() => hoverCard.hideImmediately()}
-          onScroll={() => hoverCard.hideImmediately()}
-        >
+        <View ref={listMenuRef as never} style={{ flex: 1 }}>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingBottom: 16 }}
+            onScrollBeginDrag={() => hoverCard.hideImmediately()}
+            onScroll={() => hoverCard.hideImmediately()}
+          >
           {viewMode === "recent" ? (
             effectiveRecent.length === 0 ? (
               <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
@@ -2567,7 +2563,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
               )}
             </>
           )}
-        </ScrollView>
+          </ScrollView>
+        </View>
 
         {/* Lightweight floating context menu */}
         <FloatingContextMenu

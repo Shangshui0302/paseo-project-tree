@@ -22,6 +22,8 @@ export type ContextMenuEntry =
       icon: string;
       tone?: "default" | "accent" | "danger";
       checked?: boolean;
+      /** Keep the menu open after pressing, for toggle-style entries. */
+      keepOpen?: boolean;
       disabled?: boolean;
       onPress: () => void | Promise<void>;
     };
@@ -171,7 +173,7 @@ export function FloatingContextMenu({
                   await entry.onPress();
                 } finally {
                   setBusy(false);
-                  onClose();
+                  if (!entry.keepOpen) onClose();
                 }
               }}
               style={{
