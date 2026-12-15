@@ -1,10 +1,10 @@
 import type { PluginProjectSnapshot, PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { listSubdirectoriesRpc, registerProjectRpc } from "../shared/rpc";
+import { inspectPathRpc, pickDirectoryRpc, registerProjectRpc } from "../shared/rpc";
 import { messages } from "./i18n";
 import { normalizeDisplayPath, wouldCreateCycle } from "./tree";
 
@@ -14,10 +14,52 @@ export interface ManageSubprojectModalProps {
   parentProject: PluginProjectSnapshot | null;
   allProjects: readonly PluginProjectSnapshot[];
   parentKeyByKey: Map<string, string | null>;
-  autoScanSubdirs: boolean;
   theme: PluginTheme;
   onAttachProjectId: (childProjectId: string, parentProjectId: string) => Promise<void>;
 }
+
+/**
+ * Computes a live resolved-path preview for relative subproject inputs without touching disk.
+ */
+export function previewResolvedPath(parentRootPath: string, rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    /^[A-Za-z]:/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const useBackslash = parentRootPath.includes("\\") && !parentRootPath.includes("/");
+  const normParent = parentRootPath.replace(/\\/g, "/");
+  const driveMatch = normParent.match(/^([A-Za-z]:)(\/.*)?$/);
+  const rootPrefix = driveMatch ? `${driveMatch[1]}/` : normParent.startsWith("/") ? "/" : "";
+  const restParent = driveMatch ? (driveMatch[2] ?? "") : normParent;
+
+  const stack = restParent.split("/").filter(Boolean);
+  for (const seg of trimmed.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+
+  const joined = `${rootPrefix}${stack.join("/")}` || rootPrefix || ".";
+  return useBackslash ? joined.replace(/\//g, "\\") : joined;
+}
+
+type InspectOutcome =
+  | { kind: "error"; message: string }
+  | { kind: "attached"; name: string }
+  | { kind: "register_existing"; resolvedPath: string }
+  | { kind: "confirm_create"; resolvedPath: string };
 
 export function ManageSubprojectModal({
   open,
@@ -25,36 +67,40 @@ export function ManageSubprojectModal({
   parentProject,
   allProjects,
   parentKeyByKey,
-  autoScanSubdirs,
   theme,
   onAttachProjectId,
 }: ManageSubprojectModalProps) {
   const { t } = useTranslation(messages);
   const toast = useToast();
-  const listSubdirs = useRpc(listSubdirectoriesRpc);
+  const pickDirectory = useRpc(pickDirectoryRpc);
+  const inspectPath = useRpc(inspectPathRpc);
   const registerProject = useRpc(registerProjectRpc);
 
   const [manualPath, setManualPath] = useState("");
-  const [createIfMissing, setCreateIfMissing] = useState(false);
-  const [scanRequested, setScanRequested] = useState(false);
+  const [pendingCreatePath, setPendingCreatePath] = useState<string | null>(null);
+  const [inlineError, setInlineError] = useState<string | null>(null);
 
-  const shouldScan = Boolean(open && parentProject && (autoScanSubdirs || scanRequested));
+  useEffect(() => {
+    if (!open) {
+      setManualPath("");
+      setPendingCreatePath(null);
+      setInlineError(null);
+    }
+  }, [open, parentProject?.ref.key]);
 
-  const subdirsQuery = useQuery({
-    queryKey: ["project-tree", "subdirs", parentProject?.rootPath],
-    queryFn: () => listSubdirs({ parentPath: parentProject!.rootPath }),
-    enabled: shouldScan,
-  });
-
-  const registeredByNormPath = useMemo(() => {
-    const map = new Map<string, PluginProjectSnapshot>();
-    if (!parentProject) return map;
+  const { registeredByNormPath, registeredById } = useMemo(() => {
+    const byNormPath = new Map<string, PluginProjectSnapshot>();
+    const byId = new Map<string, PluginProjectSnapshot>();
+    if (!parentProject) {
+      return { registeredByNormPath: byNormPath, registeredById: byId };
+    }
     for (const p of allProjects) {
       if (p.hostId === parentProject.hostId) {
-        map.set(normalizeDisplayPath(p.rootPath), p);
+        byNormPath.set(normalizeDisplayPath(p.rootPath), p);
+        byId.set(p.ref.id, p);
       }
     }
-    return map;
+    return { registeredByNormPath: byNormPath, registeredById: byId };
   }, [allProjects, parentProject]);
 
   const attachableExistingProjects = useMemo(() => {
@@ -68,6 +114,15 @@ export function ManageSubprojectModal({
       })
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
   }, [allProjects, parentKeyByKey, parentProject]);
+
+  const handleClose = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setManualPath("");
+      setPendingCreatePath(null);
+      setInlineError(null);
+    }
+    onOpenChange(nextOpen);
+  };
 
   const registerMutation = useMutation({
     mutationFn: async (input: { targetPath: string; createIfMissing: boolean }) => {
@@ -89,24 +144,114 @@ export function ManageSubprojectModal({
           : t("subprojectModal.toastAdded", { path: res.rootPath }),
         { variant: "success" },
       );
-      setManualPath("");
-      onOpenChange(false);
+      handleClose(false);
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setInlineError(msg);
+      toast.error(msg);
     },
   });
 
-  const handleClose = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      setScanRequested(false);
-      setManualPath("");
-      setCreateIfMissing(false);
-    }
-    onOpenChange(nextOpen);
-  };
+  const inspectMutation = useMutation({
+    mutationFn: async (targetPath: string): Promise<InspectOutcome> => {
+      if (!parentProject) throw new Error("No parent project selected.");
+      const info = await inspectPath({
+        parentPath: parentProject.rootPath,
+        targetPath,
+      });
+
+      const resolvedNorm = normalizeDisplayPath(info.resolvedPath);
+      const parentNorm = normalizeDisplayPath(parentProject.rootPath);
+      if (resolvedNorm === parentNorm) {
+        return { kind: "error", message: t("subprojectModal.errorSameAsParent") };
+      }
+
+      if (info.exists && !info.isDirectory) {
+        return {
+          kind: "error",
+          message: t("subprojectModal.errorNotDirectory", { path: info.resolvedPath }),
+        };
+      }
+
+      const existing =
+        (info.alreadyRegisteredProjectId
+          ? registeredById.get(info.alreadyRegisteredProjectId)
+          : undefined) ?? registeredByNormPath.get(resolvedNorm);
+
+      if (existing) {
+        if (parentKeyByKey.get(existing.ref.key) === parentProject.ref.key) {
+          return { kind: "error", message: t("subprojectModal.errorAlreadyChild") };
+        }
+        if (wouldCreateCycle(parentKeyByKey, existing.ref.key, parentProject.ref.key)) {
+          return { kind: "error", message: t("sidebar.toastCannotNestCycle") };
+        }
+        await onAttachProjectId(existing.ref.id, parentProject.ref.id);
+        return { kind: "attached", name: existing.displayName };
+      }
+
+      if (info.exists && info.isDirectory) {
+        return { kind: "register_existing", resolvedPath: info.resolvedPath };
+      }
+
+      return { kind: "confirm_create", resolvedPath: info.resolvedPath };
+    },
+    onSuccess: (outcome) => {
+      switch (outcome.kind) {
+        case "error":
+          setPendingCreatePath(null);
+          setInlineError(outcome.message);
+          break;
+        case "attached":
+          toast.show(t("subprojectModal.toastAttached", { name: outcome.name }), {
+            variant: "success",
+          });
+          handleClose(false);
+          break;
+        case "register_existing":
+          setPendingCreatePath(null);
+          setInlineError(null);
+          registerMutation.mutate({ targetPath: outcome.resolvedPath, createIfMissing: false });
+          break;
+        case "confirm_create":
+          setInlineError(null);
+          setPendingCreatePath(outcome.resolvedPath);
+          break;
+      }
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setPendingCreatePath(null);
+      setInlineError(msg);
+    },
+  });
+
+  const pickDirectoryMutation = useMutation({
+    mutationFn: async () => {
+      if (!parentProject) throw new Error("No parent project selected.");
+      return pickDirectory({
+        initialPath: parentProject.rootPath,
+        title: t("subprojectModal.pickerTitle"),
+      });
+    },
+    onSuccess: (res) => {
+      if (!res.cancelled && res.path) {
+        setManualPath(res.path);
+        setPendingCreatePath(null);
+        setInlineError(null);
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("subprojectModal.errorPickerFailed"));
+    },
+  });
 
   if (!parentProject) return null;
+
+  const resolvedPreview = previewResolvedPath(parentProject.rootPath, manualPath);
+  const isBusy =
+    pickDirectoryMutation.isPending || inspectMutation.isPending || registerMutation.isPending;
+  const canSubmit = Boolean(manualPath.trim()) && !isBusy;
 
   return (
     <Modal
@@ -116,7 +261,7 @@ export function ManageSubprojectModal({
       onOpenChange={handleClose}
     >
       <Modal.Content>
-        {/* Section 1: Add by directory path */}
+        {/* Section 1: Pick directory or add by path */}
         <View style={{ gap: 8 }}>
           <Text
             style={{
@@ -133,12 +278,17 @@ export function ManageSubprojectModal({
 
           <TextInput
             value={manualPath}
-            onChangeText={setManualPath}
+            editable={!isBusy}
+            onChangeText={(next) => {
+              setManualPath(next);
+              if (pendingCreatePath) setPendingCreatePath(null);
+              if (inlineError) setInlineError(null);
+            }}
             placeholder={t("subprojectModal.pathPlaceholder")}
             placeholderTextColor={theme.colors.foregroundMuted}
             style={{
               borderWidth: 1,
-              borderColor: theme.colors.border,
+              borderColor: inlineError ? theme.colors.statusDanger : theme.colors.border,
               backgroundColor: theme.colors.surface1,
               color: theme.colors.foreground,
               borderRadius: 6,
@@ -147,6 +297,19 @@ export function ManageSubprojectModal({
               fontSize: 13,
             }}
           />
+
+          {resolvedPreview ? (
+            <Text
+              numberOfLines={2}
+              style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}
+            >
+              {t("subprojectModal.resolvedPathPreview", { path: resolvedPreview })}
+            </Text>
+          ) : null}
+
+          {inlineError ? (
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{inlineError}</Text>
+          ) : null}
 
           <View
             style={{
@@ -157,37 +320,42 @@ export function ManageSubprojectModal({
             }}
           >
             <Pressable
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: createIfMissing }}
-              accessibilityLabel={t("subprojectModal.createIfMissing")}
-              onPress={() => setCreateIfMissing((v) => !v)}
-              style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel={t("subprojectModal.a11yBrowse")}
+              disabled={isBusy}
+              onPress={() => pickDirectoryMutation.mutate()}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                backgroundColor: theme.colors.surface2,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 6,
+                opacity: isBusy ? 0.55 : 1,
+              }}
             >
-              <Icon
-                name={createIfMissing ? "CheckSquare" : "Square"}
-                size={16}
-                color={createIfMissing ? theme.colors.accent : theme.colors.foregroundMuted}
-              />
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-                {t("subprojectModal.createIfMissing")}
+              <Icon name="FolderOpen" size={14} color={theme.colors.foreground} />
+              <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500" }}>
+                {pickDirectoryMutation.isPending
+                  ? t("subprojectModal.browsing")
+                  : t("subprojectModal.browse")}
               </Text>
             </Pressable>
 
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("subprojectModal.a11yRegister")}
-              disabled={!manualPath.trim() || registerMutation.isPending}
-              onPress={() =>
-                registerMutation.mutate({
-                  targetPath: manualPath.trim(),
-                  createIfMissing,
-                })
-              }
+              disabled={!canSubmit}
+              onPress={() => {
+                setInlineError(null);
+                setPendingCreatePath(null);
+                inspectMutation.mutate(manualPath.trim());
+              }}
               style={{
-                backgroundColor:
-                  !manualPath.trim() || registerMutation.isPending
-                    ? theme.colors.surface2
-                    : theme.colors.accent,
+                backgroundColor: canSubmit ? theme.colors.accent : theme.colors.surface2,
                 paddingHorizontal: 12,
                 paddingVertical: 6,
                 borderRadius: 6,
@@ -195,174 +363,123 @@ export function ManageSubprojectModal({
             >
               <Text
                 style={{
-                  color:
-                    !manualPath.trim() || registerMutation.isPending
-                      ? theme.colors.foregroundMuted
-                      : theme.colors.accentForeground,
+                  color: canSubmit
+                    ? theme.colors.accentForeground
+                    : theme.colors.foregroundMuted,
                   fontSize: 13,
                   fontWeight: "600",
                 }}
               >
-                {registerMutation.isPending
-                  ? t("subprojectModal.adding")
-                  : t("subprojectModal.add")}
+                {inspectMutation.isPending
+                  ? t("subprojectModal.checking")
+                  : registerMutation.isPending
+                    ? t("subprojectModal.adding")
+                    : t("subprojectModal.add")}
               </Text>
             </Pressable>
           </View>
-        </View>
 
-        {/* Section 2: Optional subdirectory scan */}
-        <View
-          style={{
-            gap: 8,
-            borderTopWidth: 1,
-            borderTopColor: theme.colors.border,
-            paddingTop: 12,
-          }}
-        >
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <Text
+          {pendingCreatePath ? (
+            <View
               style={{
-                color: theme.colors.foreground,
-                fontSize: 14,
-                fontWeight: "600",
-              }}
-            >
-              {t("subprojectModal.scanHeading")}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("subprojectModal.scan")}
-              onPress={() => {
-                if (shouldScan) {
-                  void subdirsQuery.refetch();
-                } else {
-                  setScanRequested(true);
-                }
-              }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                borderRadius: 6,
                 backgroundColor: theme.colors.surface2,
+                borderWidth: 1,
+                borderColor: theme.colors.statusWarning,
+                borderRadius: 8,
+                padding: 10,
+                gap: 8,
               }}
             >
-              <Icon name="FolderSearch" size={15} color={theme.colors.foreground} />
-              <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>
-                {shouldScan ? t("subprojectModal.rescan") : t("subprojectModal.scan")}
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="AlertTriangle" size={16} color={theme.colors.statusWarning} />
+                <Text
+                  style={{
+                    flex: 1,
+                    color: theme.colors.foreground,
+                    fontSize: 13,
+                    fontWeight: "600",
+                  }}
+                >
+                  {t("subprojectModal.confirmCreateTitle")}
+                </Text>
+              </View>
+
+              <View
+                style={{
+                  backgroundColor: theme.colors.surface1,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  borderRadius: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 6,
+                }}
+              >
+                <Text selectable style={{ color: theme.colors.foreground, fontSize: 12 }}>
+                  {pendingCreatePath}
+                </Text>
+              </View>
+
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                {t("subprojectModal.confirmCreateHint")}
               </Text>
-            </Pressable>
-          </View>
 
-          {!shouldScan ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              {t("subprojectModal.scanIdleHint")}
-            </Text>
-          ) : subdirsQuery.isPending ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-              {t("subprojectModal.scanning")}
-            </Text>
-          ) : subdirsQuery.isError ? (
-            <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>
-              {t("subprojectModal.scanFailed", {
-                error:
-                  subdirsQuery.error instanceof Error
-                    ? subdirsQuery.error.message
-                    : t("subprojectModal.unknownError"),
-              })}
-            </Text>
-          ) : subdirsQuery.data.entries.length === 0 ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-              {t("subprojectModal.scanEmpty")}
-            </Text>
-          ) : (
-            <View style={{ gap: 4 }}>
-              {subdirsQuery.data.entries.map((entry) => {
-                const existing = registeredByNormPath.get(normalizeDisplayPath(entry.path));
-                const alreadyChild =
-                  existing && parentKeyByKey.get(existing.ref.key) === parentProject.ref.key;
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("subprojectModal.a11yCancelCreate")}
+                  disabled={registerMutation.isPending}
+                  onPress={() => setPendingCreatePath(null)}
+                  style={{
+                    backgroundColor: theme.colors.surface1,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 6,
+                    opacity: registerMutation.isPending ? 0.55 : 1,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "500" }}>
+                    {t("subprojectModal.confirmCreateCancel")}
+                  </Text>
+                </Pressable>
 
-                return (
-                  <Pressable
-                    key={entry.path}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("subprojectModal.a11yAddSubdir", { name: entry.name })}
-                    disabled={Boolean(alreadyChild) || registerMutation.isPending}
-                    onPress={async () => {
-                      if (existing) {
-                        await onAttachProjectId(existing.ref.id, parentProject.ref.id);
-                        toast.show(
-                          t("subprojectModal.toastAttached", { name: existing.displayName }),
-                          { variant: "success" },
-                        );
-                        handleClose(false);
-                      } else {
-                        registerMutation.mutate({
-                          targetPath: entry.path,
-                          createIfMissing: false,
-                        });
-                      }
-                    }}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("subprojectModal.a11yConfirmCreate")}
+                  disabled={registerMutation.isPending}
+                  onPress={() =>
+                    registerMutation.mutate({
+                      targetPath: pendingCreatePath,
+                      createIfMissing: true,
+                    })
+                  }
+                  style={{
+                    backgroundColor: theme.colors.accent,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: 6,
+                    opacity: registerMutation.isPending ? 0.55 : 1,
+                  }}
+                >
+                  <Text
                     style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingHorizontal: 10,
-                      paddingVertical: 7,
-                      borderRadius: 6,
-                      backgroundColor: theme.colors.surface1,
-                      borderWidth: 1,
-                      borderColor: theme.colors.border,
-                      opacity: alreadyChild ? 0.55 : 1,
+                      color: theme.colors.accentForeground,
+                      fontSize: 12,
+                      fontWeight: "600",
                     }}
                   >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-                      <Icon
-                        name={entry.isGitRepo ? "FolderGit2" : "Folder"}
-                        size={16}
-                        color={entry.isGitRepo ? theme.colors.accent : theme.colors.foregroundMuted}
-                      />
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          numberOfLines={1}
-                          style={{ color: theme.colors.foreground, fontSize: 13 }}
-                        >
-                          {entry.name}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
-                        >
-                          {entry.isGitRepo
-                            ? t("subprojectModal.kindGit")
-                            : t("subprojectModal.kindDir")}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "500" }}>
-                      {alreadyChild
-                        ? t("subprojectModal.statusAlreadyChild")
-                        : existing
-                          ? t("subprojectModal.statusAttach")
-                          : t("subprojectModal.statusRegisterAndAdd")}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                    {registerMutation.isPending
+                      ? t("subprojectModal.adding")
+                      : t("subprojectModal.confirmCreateSubmit")}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
-          )}
+          ) : null}
         </View>
 
-        {/* Section 3: Attach existing registered Paseo projects */}
+        {/* Section 2: Attach existing registered Paseo projects */}
         <View
           style={{
             gap: 8,
@@ -393,6 +510,7 @@ export function ManageSubprojectModal({
                   accessibilityLabel={t("subprojectModal.a11yAttachProject", {
                     name: project.displayName,
                   })}
+                  disabled={isBusy}
                   onPress={async () => {
                     await onAttachProjectId(project.ref.id, parentProject.ref.id);
                     toast.show(
@@ -414,6 +532,7 @@ export function ManageSubprojectModal({
                     backgroundColor: theme.colors.surface1,
                     borderWidth: 1,
                     borderColor: theme.colors.border,
+                    opacity: isBusy ? 0.55 : 1,
                   }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>

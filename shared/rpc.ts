@@ -1,22 +1,30 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const SubdirectoryEntrySchema = z.object({
-  name: z.string(),
-  path: z.string(),
-  isGitRepo: z.boolean(),
-});
-
-export type SubdirectoryEntry = z.infer<typeof SubdirectoryEntrySchema>;
-
-export const listSubdirectoriesRpc = defineRpc({
-  name: "project-tree.list-subdirs",
+export const pickDirectoryRpc = defineRpc({
+  name: "project-tree.pick-directory",
   input: z.object({
-    parentPath: z.string().min(1),
+    initialPath: z.string().optional(),
+    title: z.string().optional(),
   }),
   output: z.object({
-    parentPath: z.string(),
-    entries: z.array(SubdirectoryEntrySchema),
+    path: z.string().nullable(),
+    cancelled: z.boolean(),
+  }),
+});
+
+export const inspectPathRpc = defineRpc({
+  name: "project-tree.inspect-path",
+  input: z.object({
+    parentPath: z.string().min(1),
+    targetPath: z.string().min(1),
+  }),
+  output: z.object({
+    resolvedPath: z.string(),
+    exists: z.boolean(),
+    isDirectory: z.boolean(),
+    isGitRepo: z.boolean(),
+    alreadyRegisteredProjectId: z.string().nullable(),
   }),
 });
 

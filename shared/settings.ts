@@ -19,7 +19,6 @@ export type VirtualGroup = z.infer<typeof VirtualGroupSchema>;
 export const TreeConfigSchema = z.object({
   parentByProjectId: z.record(z.string(), z.string().nullable()).default({}),
   autoNestByPath: z.boolean().default(false),
-  autoScanSubdirs: z.boolean().default(false),
   excludeFromAutoParent: z.array(z.string()).default([]),
   groups: z.array(VirtualGroupSchema).default([]),
   groupByProjectId: z.record(z.string(), z.string()).default({}),
@@ -31,7 +30,6 @@ export type TreeConfig = z.infer<typeof TreeConfigSchema>;
 export const DEFAULT_TREE_CONFIG: TreeConfig = {
   parentByProjectId: {},
   autoNestByPath: false,
-  autoScanSubdirs: false,
   excludeFromAutoParent: [],
   groups: [],
   groupByProjectId: {},

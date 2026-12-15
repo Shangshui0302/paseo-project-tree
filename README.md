@@ -38,13 +38,13 @@ When working on umbrella repositories, monorepos, or nested projects (e.g., a pa
 
 | Feature | Description |
 | --- | --- |
-| **Nested Project Hierarchy** | Manually nest any subproject under a parent project (attach existing Paseo projects, register a relative/absolute path, or optionally scan subdirectories). Detach back to top level anytime without touching files. |
+| **Nested Project Hierarchy** | Manually nest any subproject under a parent project via the native OS directory picker, path entry (with explicit confirmation before creating missing directories), or attaching existing Paseo projects. Detach back to top level anytime without touching files. |
 | **Focus Mode + Breadcrumbs** | Focus on any project subtree or virtual group to eliminate noise. Navigate up levels or return to all projects in one click. |
 | **Virtual Groups** | Create logical folders (e.g., `Core`, `Experiments`, `Tools`) synced across clients on the same daemon (`host` scope) without changing disk structure. |
 | **Subtree Status Badges** | Collapsed parent projects and virtual groups aggregate `running`, `needs_input` / `attention`, and `failed` workspace counts so you never miss an agent prompt. |
 | **Inline View Mode Switcher** | Switch between **Tree**, **Flat**, and **Recent Workspaces** right from the sidebar header. |
 | **Quick Filter & Active Toggle** | Filter by project name, path, or workspace title, or toggle **Active / Attention Only** with one click. |
-| **Native Workspace Actions** | Pin/unpin, rename, or archive workspaces directly from the sidebar without switching views. |
+| **Native Workspace Actions & Hover Details** | Pin/unpin, rename, or archive workspaces directly from the sidebar, and hover any workspace or project row on desktop to view full title, host, Git branch, diff stats, and path details. |
 | **Command Center (`Ctrl+K` / `Cmd+K`)** | Switch views, focus the active workspace's project, exit focus mode, toggle active filter, create groups, or open settings from the keyboard. |
 | **Native UI Alignment & Font Scaling** | Matches Paseo's native `13px` typography, project initial badges, and relative timestamps, plus a per-device font scale setting (`92%` / `100%` / `110%` / `120%`). |
 | **Built-in i18n** | Automatically switches between **English** and **Simplified Chinese (简体中文)** following Paseo's language setting. |
@@ -63,7 +63,7 @@ paseo plugin add git:Shangshui0302/paseo-project-tree
 
 1. Make sure plugins are enabled on your Paseo daemon (`Settings → Plugins → Enable plugins`).
 2. Go to **Settings → Sidebar → Sidebar view** and select **Project Tree**.
-3. *(Optional)* Customize auto-nesting, directory auto-scan, and per-device font scaling in **Settings → Plugins → Project Tree**.
+3. *(Optional)* Customize auto-nesting and per-device font scaling in **Settings → Plugins → Project Tree**.
 
 ---
 
@@ -85,7 +85,7 @@ paseo plugin add git:Shangshui0302/paseo-project-tree
 ## Privacy & Permissions
 
 - **Zero external network calls** — all settings stay on your Paseo daemon (`host` scope for tree links & virtual groups, `device` scope for collapsed state, view mode, focus state, and font scale).
-- **Explicit filesystem access** — the daemon subprocess only reads direct subdirectories when you trigger a scan, and invokes local `paseo project create` only for directories you explicitly confirm.
+- **Explicit filesystem access** — the daemon subprocess only opens the native OS directory picker, checks a user-entered path, creates a missing directory after explicit confirmation, or invokes local `paseo project create` for directories you confirm.
 
 ---
 

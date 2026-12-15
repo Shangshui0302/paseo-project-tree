@@ -1,30 +1,42 @@
-import { access, mkdir, readdir, stat } from "node:fs/promises";
+import { access, mkdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, spawnProcess, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import type {
   deleteProjectRpc,
-  listSubdirectoriesRpc,
+  inspectPathRpc,
   openInFileManagerRpc,
+  pickDirectoryRpc,
   registerProjectRpc,
   renameProjectRpc,
 } from "../shared/rpc";
+import { pickDirectoryNative } from "./directoryPicker";
 
-const IGNORED_DIRS = new Set([
-  "node_modules",
-  "dist",
-  "build",
-  "out",
-  "target",
-  "__pycache__",
-  "venv",
-  "vendor",
-]);
+function expandHomePath(p: string): string {
+  if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) {
+    return path.join(os.homedir(), p.slice(1));
+  }
+  return p;
+}
 
 function normalizePath(p: string): string {
-  const expanded = p.startsWith("~/") || p === "~" ? path.join(os.homedir(), p.slice(1)) : p;
-  return path.resolve(expanded);
+  return path.resolve(expandHomePath(p));
+}
+
+/**
+ * Resolves a user-supplied subproject path (relative, `~`-prefixed, or absolute) against `parentPath`.
+ */
+export function resolveTargetPath(parentPath: string, targetPath: string): string {
+  const trimmed = targetPath.trim();
+  if (!trimmed) {
+    throw new Error("Target path cannot be empty.");
+  }
+  const expanded = expandHomePath(trimmed);
+  if (path.isAbsolute(expanded)) {
+    return path.resolve(expanded);
+  }
+  return path.resolve(normalizePath(parentPath), expanded);
 }
 
 async function pathExists(target: string): Promise<boolean> {
@@ -40,38 +52,6 @@ async function isGitDirectory(dirPath: string): Promise<boolean> {
   return pathExists(path.join(dirPath, ".git"));
 }
 
-export async function listSubdirectories({
-  parentPath,
-}: RpcInput<typeof listSubdirectoriesRpc>) {
-  const resolvedParent = normalizePath(parentPath);
-  const dirents = await readdir(resolvedParent, { withFileTypes: true });
-
-  const entries: Array<{ name: string; path: string; isGitRepo: boolean }> = [];
-
-  for (const dirent of dirents) {
-    if (!dirent.isDirectory()) continue;
-    if (dirent.name.startsWith(".") || IGNORED_DIRS.has(dirent.name)) continue;
-
-    const fullPath = path.join(resolvedParent, dirent.name);
-    const isGitRepo = await isGitDirectory(fullPath);
-    entries.push({
-      name: dirent.name,
-      path: fullPath,
-      isGitRepo,
-    });
-  }
-
-  entries.sort((a, b) => {
-    if (a.isGitRepo !== b.isGitRepo) return a.isGitRepo ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  return {
-    parentPath: resolvedParent,
-    entries,
-  };
-}
-
 async function findProjectIdByPath(
   context: PluginHandlerContext,
   targetPath: string,
@@ -83,20 +63,52 @@ async function findProjectIdByPath(
   return matched?.projectId ?? null;
 }
 
+/**
+ * Inspects a subproject target path before registration so the UI can confirm missing directories.
+ */
+export async function inspectPath(
+  { parentPath, targetPath }: RpcInput<typeof inspectPathRpc>,
+  context: PluginHandlerContext,
+) {
+  const resolvedPath = resolveTargetPath(parentPath, targetPath);
+  if (!(await pathExists(resolvedPath))) {
+    return {
+      resolvedPath,
+      exists: false,
+      isDirectory: false,
+      isGitRepo: false,
+      alreadyRegisteredProjectId: null,
+    };
+  }
+
+  const info = await stat(resolvedPath);
+  const isDirectory = info.isDirectory();
+  const isGitRepo = isDirectory ? await isGitDirectory(resolvedPath) : false;
+  const alreadyRegisteredProjectId = isDirectory
+    ? await findProjectIdByPath(context, resolvedPath)
+    : null;
+
+  return {
+    resolvedPath,
+    exists: true,
+    isDirectory,
+    isGitRepo,
+    alreadyRegisteredProjectId,
+  };
+}
+
+/**
+ * Opens the native OS directory picker dialog on the daemon host.
+ */
+export async function pickDirectory({ initialPath, title }: RpcInput<typeof pickDirectoryRpc>) {
+  return pickDirectoryNative({ initialPath, title });
+}
+
 export async function registerProject(
   { parentPath, targetPath, createIfMissing }: RpcInput<typeof registerProjectRpc>,
   context: PluginHandlerContext,
 ) {
-  const trimmed = targetPath.trim();
-  if (!trimmed) {
-    throw new Error("Target path cannot be empty.");
-  }
-
-  const resolvedParent = normalizePath(parentPath);
-  const resolvedTarget =
-    trimmed.startsWith("/") || trimmed.startsWith("~/") || trimmed === "~"
-      ? normalizePath(trimmed)
-      : path.resolve(resolvedParent, trimmed);
+  const resolvedTarget = resolveTargetPath(parentPath, targetPath);
 
   let createdDir = false;
   const exists = await pathExists(resolvedTarget);

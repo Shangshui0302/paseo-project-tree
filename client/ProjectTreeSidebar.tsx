@@ -7,6 +7,7 @@ import {
   type PluginSidebarViewProps,
   type ProjectRef,
   type WorkspaceRef,
+  useHosts,
   usePaseo,
   useProject,
   useProjects,
@@ -57,7 +58,13 @@ import {
   type SubtreeStats,
 } from "./tree";
 import { subscribeUiCommand } from "./uiEvents";
-import { getPressAnchorPoint, type MenuAnchorPoint, useWebContextMenuRef } from "./web";
+import {
+  getPressAnchorPoint,
+  type MenuAnchorPoint,
+  useWebHoverCard,
+  useWebRowInteractionsRef,
+  type WebRectLike,
+} from "./web";
 
 const ScaleContext = createContext(1);
 
@@ -106,6 +113,13 @@ function ProjectAvatar({ project }: { project: PluginProjectSnapshot }) {
       </Text>
     </View>
   );
+}
+
+function getPathBasename(rawPath: string): string {
+  const trimmed = rawPath.replace(/[\\/]+$/, "");
+  if (!trimmed) return rawPath;
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || rawPath;
 }
 
 function formatRelativeTime(iso: string | null): string | null {
@@ -263,6 +277,8 @@ function WorkspaceRow({
   showProjectName = false,
   getContainer,
   onOpenMenu,
+  onHoverWorkspace,
+  onHoverEnd,
 }: {
   reference: WorkspaceRef;
   view: PluginSidebarViewProps;
@@ -270,16 +286,20 @@ function WorkspaceRow({
   showProjectName?: boolean;
   getContainer: () => unknown;
   onOpenMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
+  onHoverWorkspace: (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => void;
+  onHoverEnd: () => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
   const workspace = useWorkspace(reference);
   const isActive = view.active.workspace?.key === reference.key;
 
-  const rowRef = useWebContextMenuRef(
-    workspace ? (point) => onOpenMenu(workspace, point) : undefined,
+  const rowRef = useWebRowInteractionsRef({
+    onContextMenu: workspace ? (point) => onOpenMenu(workspace, point) : undefined,
+    onHoverStart: workspace ? (rect) => onHoverWorkspace(workspace, rect) : undefined,
+    onHoverEnd: workspace ? onHoverEnd : undefined,
     getContainer,
-  );
+  });
 
   if (!workspace) return null;
 
@@ -396,6 +416,9 @@ interface ProjectNodeViewProps {
   onToggleCollapse: (projectKey: string) => void;
   onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
   onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
+  onHoverProject: (project: PluginProjectSnapshot, rect: WebRectLike) => void;
+  onHoverWorkspace: (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => void;
+  onHoverEnd: () => void;
 }
 
 function ProjectNodeView({
@@ -414,6 +437,9 @@ function ProjectNodeView({
   onToggleCollapse,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
+  onHoverProject,
+  onHoverWorkspace,
+  onHoverEnd,
 }: ProjectNodeViewProps) {
   const { t } = useTranslation(messages);
   const s = useScaled();
@@ -449,10 +475,12 @@ function ProjectNodeView({
 
   const hasNestedContent = children.length > 0 || workspaces.length > 0;
   const stats = statsMap.get(projectKey);
-  const rowRef = useWebContextMenuRef(
-    (point) => onOpenProjectMenu(project, point),
+  const rowRef = useWebRowInteractionsRef({
+    onContextMenu: (point) => onOpenProjectMenu(project, point),
+    onHoverStart: (rect) => onHoverProject(project, rect),
+    onHoverEnd,
     getContainer,
-  );
+  });
 
   return (
     <View>
@@ -552,6 +580,8 @@ function ProjectNodeView({
                 depth={depth}
                 getContainer={getContainer}
                 onOpenMenu={onOpenWorkspaceMenu}
+                onHoverWorkspace={onHoverWorkspace}
+                onHoverEnd={onHoverEnd}
               />
             ))}
 
@@ -573,6 +603,9 @@ function ProjectNodeView({
                 onToggleCollapse={onToggleCollapse}
                 onOpenProjectMenu={onOpenProjectMenu}
                 onOpenWorkspaceMenu={onOpenWorkspaceMenu}
+                onHoverProject={onHoverProject}
+                onHoverWorkspace={onHoverWorkspace}
+                onHoverEnd={onHoverEnd}
               />
             ))}
 
@@ -628,6 +661,9 @@ function GroupNodeView({
   onOpenGroupModal,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
+  onHoverProject,
+  onHoverWorkspace,
+  onHoverEnd,
 }: {
   groupNode: GroupTreeNode;
   filteredProjects: ProjectTreeNode[];
@@ -646,16 +682,19 @@ function GroupNodeView({
   onOpenGroupModal: (group: VirtualGroup) => void;
   onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
   onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
+  onHoverProject: (project: PluginProjectSnapshot, rect: WebRectLike) => void;
+  onHoverWorkspace: (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => void;
+  onHoverEnd: () => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
   const isCollapsed = !forceExpand && collapsedSet.has(groupNode.key);
   const isFocused = focusedKey === groupNode.key;
   const stats = statsMap.get(groupNode.key);
-  const rowRef = useWebContextMenuRef(
-    (point) => onOpenGroupMenu(groupNode.group, point),
+  const rowRef = useWebRowInteractionsRef({
+    onContextMenu: (point) => onOpenGroupMenu(groupNode.group, point),
     getContainer,
-  );
+  });
 
   return (
     <View style={{ paddingBottom: 2 }}>
@@ -761,6 +800,9 @@ function GroupNodeView({
                 onToggleCollapse={onToggleCollapse}
                 onOpenProjectMenu={onOpenProjectMenu}
                 onOpenWorkspaceMenu={onOpenWorkspaceMenu}
+                onHoverProject={onHoverProject}
+                onHoverWorkspace={onHoverWorkspace}
+                onHoverEnd={onHoverEnd}
               />
             ))
           )}
@@ -784,6 +826,9 @@ function FlatProjectSection({
   onToggleCollapse,
   onOpenProjectMenu,
   onOpenWorkspaceMenu,
+  onHoverProject,
+  onHoverWorkspace,
+  onHoverEnd,
 }: {
   project: PluginProjectSnapshot;
   view: PluginSidebarViewProps;
@@ -798,6 +843,9 @@ function FlatProjectSection({
   onToggleCollapse: (projectKey: string) => void;
   onOpenProjectMenu: (project: PluginProjectSnapshot, anchor: MenuAnchorPoint) => void;
   onOpenWorkspaceMenu: (workspace: PluginWorkspaceSnapshot, anchor: MenuAnchorPoint) => void;
+  onHoverProject: (project: PluginProjectSnapshot, rect: WebRectLike) => void;
+  onHoverWorkspace: (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => void;
+  onHoverEnd: () => void;
 }) {
   const { t } = useTranslation(messages);
   const s = useScaled();
@@ -827,10 +875,12 @@ function FlatProjectSection({
     orderBy: "name",
   });
 
-  const rowRef = useWebContextMenuRef(
-    (point) => onOpenProjectMenu(project, point),
+  const rowRef = useWebRowInteractionsRef({
+    onContextMenu: (point) => onOpenProjectMenu(project, point),
+    onHoverStart: (rect) => onHoverProject(project, rect),
+    onHoverEnd,
     getContainer,
-  );
+  });
   const stats = statsMap.get(projectKey);
 
   if (onlyActive && workspaces.length === 0) return null;
@@ -921,6 +971,8 @@ function FlatProjectSection({
               depth={0}
               getContainer={getContainer}
               onOpenMenu={onOpenWorkspaceMenu}
+              onHoverWorkspace={onHoverWorkspace}
+              onHoverEnd={onHoverEnd}
             />
           ))}
 
@@ -1029,11 +1081,17 @@ type RenameTarget =
 
 export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const { t } = useTranslation(messages);
+  const hosts = useHosts();
   const paseo = usePaseo();
   const toast = useToast();
   const deleteProject = useRpc(deleteProjectRpc);
   const renameProject = useRpc(renameProjectRpc);
   const openInFileManager = useRpc(openInFileManagerRpc);
+
+  const hostLabelById = useMemo(
+    () => new Map(hosts.map((h) => [h.serverId, h.label])),
+    [hosts],
+  );
 
   const handleCopy = useCallback(
     async (value: string, successMessage: string) => {
@@ -1061,6 +1119,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const containerRef = useRef<View | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 260, height: 640 });
   const getContainer = useCallback(() => containerRef.current, []);
+  const hoverCard = useWebHoverCard(view.theme, getContainer);
 
   const projectRefs = useProjects({ orderBy: "displayName" });
   const allWorkspaceRefs = useWorkspaces({ where: (item) => !item.background });
@@ -1821,6 +1880,62 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     setContextMenu({ kind: "group", group, anchor });
   }, []);
 
+  useEffect(() => {
+    if (contextMenu || addModalParent || renameTarget || groupModalOpen) {
+      hoverCard.hideImmediately();
+    }
+  }, [addModalParent, contextMenu, groupModalOpen, hoverCard, renameTarget]);
+
+  const handleHoverWorkspace = useCallback(
+    (workspace: PluginWorkspaceSnapshot, rect: WebRectLike) => {
+      if (contextMenu || addModalParent || renameTarget || groupModalOpen) return;
+      hoverCard.showHover(
+        {
+          kind: "workspace",
+          title: workspace.title ?? workspace.name,
+          hostLabel: hostLabelById.get(workspace.hostId) ?? workspace.hostId,
+          branch: workspace.branch,
+          directory: workspace.directory,
+          directoryName: getPathBasename(workspace.directory),
+          indicatorLabel: workspace.indicatorLabel,
+          indicatorColor: getIndicatorColor(workspace.indicator, view.theme),
+          diffStat: workspace.diffStat,
+        },
+        rect,
+      );
+    },
+    [
+      addModalParent,
+      contextMenu,
+      groupModalOpen,
+      hostLabelById,
+      hoverCard,
+      renameTarget,
+      view.theme,
+    ],
+  );
+
+  const handleHoverProject = useCallback(
+    (project: PluginProjectSnapshot, rect: WebRectLike) => {
+      if (contextMenu || addModalParent || renameTarget || groupModalOpen) return;
+      hoverCard.showHover(
+        {
+          kind: "project",
+          title: project.displayName,
+          hostLabel: hostLabelById.get(project.hostId) ?? project.hostId,
+          rootPath: project.rootPath,
+          isGit: project.kind === "git",
+        },
+        rect,
+      );
+    },
+    [addModalParent, contextMenu, groupModalOpen, hostLabelById, hoverCard, renameTarget],
+  );
+
+  const handleHoverEnd = useCallback(() => {
+    hoverCard.scheduleHide();
+  }, [hoverCard]);
+
   return (
     <ScaleContext.Provider value={scaleFactor}>
       <View
@@ -2111,7 +2226,12 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           </View>
         ) : null}
 
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingBottom: 16 }}
+          onScrollBeginDrag={() => hoverCard.hideImmediately()}
+          onScroll={() => hoverCard.hideImmediately()}
+        >
           {viewMode === "recent" ? (
             effectiveRecent.length === 0 ? (
               <View style={{ paddingHorizontal: 12, paddingVertical: 16 }}>
@@ -2132,6 +2252,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                     showProjectName
                     getContainer={getContainer}
                     onOpenMenu={openWorkspaceMenu}
+                    onHoverWorkspace={handleHoverWorkspace}
+                    onHoverEnd={handleHoverEnd}
                   />
                 ))}
               </View>
@@ -2160,6 +2282,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                       depth={0}
                       getContainer={getContainer}
                       onOpenMenu={openWorkspaceMenu}
+                      onHoverWorkspace={handleHoverWorkspace}
+                      onHoverEnd={handleHoverEnd}
                     />
                   ))}
                 </View>
@@ -2190,6 +2314,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         onToggleCollapse={handleToggleCollapse}
                         onOpenProjectMenu={openProjectMenu}
                         onOpenWorkspaceMenu={openWorkspaceMenu}
+                        onHoverProject={handleHoverProject}
+                        onHoverWorkspace={handleHoverWorkspace}
+                        onHoverEnd={handleHoverEnd}
                       />
                     ))}
                   </View>
@@ -2221,6 +2348,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         onToggleCollapse={handleToggleCollapse}
                         onOpenProjectMenu={openProjectMenu}
                         onOpenWorkspaceMenu={openWorkspaceMenu}
+                        onHoverProject={handleHoverProject}
+                        onHoverWorkspace={handleHoverWorkspace}
+                        onHoverEnd={handleHoverEnd}
                       />
                     ))
                   )}
@@ -2252,6 +2382,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         onToggleCollapse={handleToggleCollapse}
                         onOpenProjectMenu={openProjectMenu}
                         onOpenWorkspaceMenu={openWorkspaceMenu}
+                        onHoverProject={handleHoverProject}
+                        onHoverWorkspace={handleHoverWorkspace}
+                        onHoverEnd={handleHoverEnd}
                       />
                     ))
                   )}
@@ -2287,6 +2420,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                       }}
                       onOpenProjectMenu={openProjectMenu}
                       onOpenWorkspaceMenu={openWorkspaceMenu}
+                      onHoverProject={handleHoverProject}
+                      onHoverWorkspace={handleHoverWorkspace}
+                      onHoverEnd={handleHoverEnd}
                     />
                   ))}
 
@@ -2308,6 +2444,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                       onToggleCollapse={handleToggleCollapse}
                       onOpenProjectMenu={openProjectMenu}
                       onOpenWorkspaceMenu={openWorkspaceMenu}
+                      onHoverProject={handleHoverProject}
+                      onHoverWorkspace={handleHoverWorkspace}
+                      onHoverEnd={handleHoverEnd}
                     />
                   ))}
                 </View>
@@ -2400,7 +2539,6 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
           parentProject={addModalParent}
           allProjects={projectSnapshots}
           parentKeyByKey={tree.parentKeyByKey}
-          autoScanSubdirs={config.autoScanSubdirs}
           theme={view.theme}
           onAttachProjectId={handleAttachProjectId}
         />

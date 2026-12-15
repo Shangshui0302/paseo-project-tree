@@ -118,15 +118,6 @@ export function ProjectTreeSettingsScreen({ theme, layout }: PluginSurfaceProps)
               void updateValues({ autoNestByPath: next });
             }}
           />
-          <SettingsSwitch
-            label={t("settings.autoScanLabel")}
-            hint={t("settings.autoScanHint")}
-            value={values.autoScanSubdirs}
-            disabled={saving}
-            onValueChange={(next) => {
-              void updateValues({ autoScanSubdirs: next });
-            }}
-          />
         </SettingsCard>
       </SettingsSection>
 
