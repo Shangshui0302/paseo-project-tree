@@ -23,6 +23,7 @@ export const TreeConfigSchema = z.object({
   excludeFromAutoParent: z.array(z.string()).default([]),
   groups: z.array(VirtualGroupSchema).default([]),
   groupByProjectId: z.record(z.string(), z.string()).default({}),
+  workspaceProjectIdByWorkspaceId: z.record(z.string(), z.string()).default({}),
 });
 
 export type TreeConfig = z.infer<typeof TreeConfigSchema>;
@@ -34,6 +35,7 @@ export const DEFAULT_TREE_CONFIG: TreeConfig = {
   excludeFromAutoParent: [],
   groups: [],
   groupByProjectId: {},
+  workspaceProjectIdByWorkspaceId: {},
 };
 
 export const treeConfigSettings = defineSettings({

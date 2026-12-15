@@ -211,15 +211,38 @@ export function buildProjectTree(
   };
 }
 
+export function resolveWorkspaceEffectiveProjectKey(
+  ws: PluginWorkspaceSnapshot,
+  workspaceProjectIdByWorkspaceId: Readonly<Record<string, string>>,
+  projectKeyByHostAndId: ReadonlyMap<string, string>,
+): string {
+  const overrideProjectId = workspaceProjectIdByWorkspaceId[ws.id];
+  if (overrideProjectId) {
+    const resolved = projectKeyByHostAndId.get(`${ws.hostId}:${overrideProjectId}`);
+    if (resolved) return resolved;
+  }
+  return ws.project.key;
+}
+
 export function computeSubtreeStats(
   tree: ProjectTreeResult,
   workspaces: readonly PluginWorkspaceSnapshot[],
+  workspaceProjectIdByWorkspaceId: Readonly<Record<string, string>> = {},
 ): Map<string, SubtreeStats> {
+  const projectKeyByHostAndId = new Map<string, string>();
+  for (const node of tree.nodeByKey.values()) {
+    projectKeyByHostAndId.set(`${node.project.hostId}:${node.project.ref.id}`, node.project.ref.key);
+  }
+
   const directByProjectKey = new Map<string, SubtreeStats>();
 
   for (const ws of workspaces) {
     if (ws.background) continue;
-    const key = ws.project.key;
+    const key = resolveWorkspaceEffectiveProjectKey(
+      ws,
+      workspaceProjectIdByWorkspaceId,
+      projectKeyByHostAndId,
+    );
     let stat = directByProjectKey.get(key);
     if (!stat) {
       stat = { total: 0, running: 0, needsInput: 0, failed: 0 };
