@@ -1,0 +1,18 @@
+{
+  "id": "paseo-project-tree",
+  "name": "Project Tree",
+  "icon": "assets/icon.png",
+  "description": "Organize nested projects as a collapsible tree in the sidebar with focus mode, virtual groups, subtree status badges, and native per-project workspaces.",
+  "media": [
+    "assets/banner.png"
+  ],
+  "translations": {
+    "zh-CN": {
+      "name": "Project Tree（项目树）",
+      "description": "在侧边栏以可折叠文件树组织嵌套项目，支持专注模式、虚拟分组、子树状态徽标与原生工作区能力。"
+    }
+  },
+  "requirements": {
+    "paseo": ">=0.18.2"
+  }
+}
