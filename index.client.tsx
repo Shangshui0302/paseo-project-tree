@@ -76,6 +76,17 @@ export default function contribute(client: PluginClientContext) {
     }),
 
     client.addCommandCenterItem({
+      id: "toggle-background-projects",
+      title: messages.message("commands.toggleBackgroundProjects"),
+      icon: "Bot",
+      keywords: ["background", "bots", "projects", "后台", "项目"],
+      context: "global",
+      onSelect() {
+        emitUiCommand({ type: "toggle-background-projects" });
+      },
+    }),
+
+    client.addCommandCenterItem({
       id: "create-group",
       title: messages.message("commands.createGroup"),
       icon: "Layers",

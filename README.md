@@ -44,6 +44,7 @@ When working on umbrella repositories, monorepos, or nested projects (e.g., a pa
 | **Subtree Status Badges** | Collapsed parent projects and virtual groups aggregate `running`, `needs_input` / `attention`, and `failed` workspace counts so you never miss an agent prompt. |
 | **Inline View Mode Switcher** | Switch between **Tree**, **Flat**, and **Recent Workspaces** right from the sidebar header. |
 | **Quick Filter & Active Toggle** | Filter by project name, path, or workspace title, or toggle **Active / Attention Only** with one click. |
+| **Background Projects Toggle** | Show or hide projects whose workspaces are all background (e.g. Bots chats) — including those background workspaces — from the sidebar header, Command Center, or settings. Off by default, matching Paseo's native sidebar. |
 | **Native Workspace Actions & Hover Details** | Pin/unpin, rename, or archive workspaces directly from the sidebar, and hover any workspace or project row on desktop to view full title, host, Git branch, diff stats, and path details. |
 | **Command Center (`Ctrl+K` / `Cmd+K`)** | Switch views, focus the active workspace's project, exit focus mode, toggle active filter, create groups, or open settings from the keyboard. |
 | **Native UI Alignment & Font Scaling** | Matches Paseo's native `13px` typography, project initial badges, and relative timestamps, plus a per-device font scale setting (`92%` / `100%` / `110%` / `120%`). |

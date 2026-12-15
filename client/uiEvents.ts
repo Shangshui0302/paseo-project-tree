@@ -4,6 +4,7 @@ export type ProjectTreeUiCommand =
   | { type: "set-view-mode"; mode: SidebarViewMode }
   | { type: "focus-key"; key: string | null }
   | { type: "toggle-only-active" }
+  | { type: "toggle-background-projects" }
   | { type: "open-create-group" };
 
 type Listener = (command: ProjectTreeUiCommand) => void;

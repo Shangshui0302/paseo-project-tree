@@ -409,6 +409,8 @@ interface ProjectNodeViewProps {
   focusedKey: string | null;
   searchQuery: string;
   onlyActive: boolean;
+  showBackground: boolean;
+  backgroundProjectKeys: ReadonlySet<string>;
   statsMap: Map<string, SubtreeStats>;
   workspaceOverrides: Readonly<Record<string, string>>;
   projectKeyByHostAndId: ReadonlyMap<string, string>;
@@ -430,6 +432,8 @@ function ProjectNodeView({
   focusedKey,
   searchQuery,
   onlyActive,
+  showBackground,
+  backgroundProjectKeys,
   statsMap,
   workspaceOverrides,
   projectKeyByHostAndId,
@@ -447,6 +451,7 @@ function ProjectNodeView({
   const projectKey = project.ref.key;
   const isCollapsed = !forceExpand && collapsedSet.has(projectKey);
   const isFocused = focusedKey === projectKey;
+  const showBackgroundHere = showBackground && backgroundProjectKeys.has(projectKey);
 
   const q = searchQuery.trim().toLowerCase();
   const projectNameMatches =
@@ -456,7 +461,8 @@ function ProjectNodeView({
 
   const workspaces = useWorkspaces({
     where: (item) => {
-      if (item.pinnedAt || item.background) return false;
+      if (item.pinnedAt) return false;
+      if (item.background && !showBackgroundHere) return false;
       const effectiveKey = resolveWorkspaceEffectiveProjectKey(
         item,
         workspaceOverrides,
@@ -596,6 +602,8 @@ function ProjectNodeView({
                 focusedKey={focusedKey}
                 searchQuery={searchQuery}
                 onlyActive={onlyActive}
+                showBackground={showBackground}
+                backgroundProjectKeys={backgroundProjectKeys}
                 statsMap={statsMap}
                 workspaceOverrides={workspaceOverrides}
                 projectKeyByHostAndId={projectKeyByHostAndId}
@@ -652,6 +660,8 @@ function GroupNodeView({
   focusedKey,
   searchQuery,
   onlyActive,
+  showBackground,
+  backgroundProjectKeys,
   statsMap,
   workspaceOverrides,
   projectKeyByHostAndId,
@@ -673,6 +683,8 @@ function GroupNodeView({
   focusedKey: string | null;
   searchQuery: string;
   onlyActive: boolean;
+  showBackground: boolean;
+  backgroundProjectKeys: ReadonlySet<string>;
   statsMap: Map<string, SubtreeStats>;
   workspaceOverrides: Readonly<Record<string, string>>;
   projectKeyByHostAndId: ReadonlyMap<string, string>;
@@ -793,6 +805,8 @@ function GroupNodeView({
                 focusedKey={focusedKey}
                 searchQuery={searchQuery}
                 onlyActive={onlyActive}
+                showBackground={showBackground}
+                backgroundProjectKeys={backgroundProjectKeys}
                 statsMap={statsMap}
                 workspaceOverrides={workspaceOverrides}
                 projectKeyByHostAndId={projectKeyByHostAndId}
@@ -819,6 +833,8 @@ function FlatProjectSection({
   forceExpand,
   searchQuery,
   onlyActive,
+  showBackground,
+  backgroundProjectKeys,
   statsMap,
   workspaceOverrides,
   projectKeyByHostAndId,
@@ -836,6 +852,8 @@ function FlatProjectSection({
   forceExpand: boolean;
   searchQuery: string;
   onlyActive: boolean;
+  showBackground: boolean;
+  backgroundProjectKeys: ReadonlySet<string>;
   statsMap: Map<string, SubtreeStats>;
   workspaceOverrides: Readonly<Record<string, string>>;
   projectKeyByHostAndId: ReadonlyMap<string, string>;
@@ -851,6 +869,7 @@ function FlatProjectSection({
   const s = useScaled();
   const projectKey = project.ref.key;
   const isCollapsed = !forceExpand && collapsedSet.has(projectKey);
+  const showBackgroundHere = showBackground && backgroundProjectKeys.has(projectKey);
   const q = searchQuery.trim().toLowerCase();
   const projectMatches =
     !q ||
@@ -859,7 +878,8 @@ function FlatProjectSection({
 
   const workspaces = useWorkspaces({
     where: (item) => {
-      if (item.pinnedAt || item.background) return false;
+      if (item.pinnedAt) return false;
+      if (item.background && !showBackgroundHere) return false;
       const effectiveKey = resolveWorkspaceEffectiveProjectKey(
         item,
         workspaceOverrides,
@@ -1122,7 +1142,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   const hoverCard = useWebHoverCard(view.theme, getContainer);
 
   const projectRefs = useProjects({ orderBy: "displayName" });
-  const allWorkspaceRefs = useWorkspaces({ where: (item) => !item.background });
+  // Bridges every workspace, including background ones, so background-only
+  // projects (e.g. Bots) can be classified and revealed by the toggle below.
+  const allWorkspaceRefs = useWorkspaces();
   const pinnedWorkspaces = useWorkspaces({
     where: (item) => Boolean(item.pinnedAt) && !item.background,
     orderBy: "name",
@@ -1141,6 +1163,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     uiSettings.status === "ready" ? uiSettings.values : DEFAULT_TREE_UI_STATE;
   const viewMode: SidebarViewMode = uiState.viewMode;
   const onlyActive = uiState.onlyActiveFilter;
+  const showBackground = uiState.showBackgroundProjects;
   const scaleFactor = FONT_SCALE_FACTORS[uiState.fontScale] ?? 1;
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1189,11 +1212,6 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     [],
   );
 
-  const tree = useMemo(
-    () => buildProjectTree(projectSnapshots, config),
-    [projectSnapshots, config],
-  );
-
   const projectKeyByHostAndId = useMemo(() => {
     const map = new Map<string, string>();
     for (const proj of projectSnapshots) {
@@ -1201,6 +1219,44 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     }
     return map;
   }, [projectSnapshots]);
+
+  /**
+   * Projects whose workspaces are all background (e.g. the Bots project that
+   * hosts bot chats). The native sidebar hides them; this plugin reveals them
+   * behind the showBackgroundProjects toggle.
+   */
+  const backgroundProjectKeys = useMemo(() => {
+    const counts = new Map<string, { total: number; background: number }>();
+    for (const ws of workspaceSnapshots) {
+      const key = resolveWorkspaceEffectiveProjectKey(
+        ws,
+        config.workspaceProjectIdByWorkspaceId,
+        projectKeyByHostAndId,
+      );
+      const entry = counts.get(key) ?? { total: 0, background: 0 };
+      entry.total += 1;
+      if (ws.background) entry.background += 1;
+      counts.set(key, entry);
+    }
+    const keys = new Set<string>();
+    for (const [key, { total, background }] of counts) {
+      if (total > 0 && background === total) keys.add(key);
+    }
+    return keys;
+  }, [config.workspaceProjectIdByWorkspaceId, projectKeyByHostAndId, workspaceSnapshots]);
+
+  const visibleProjectSnapshots = useMemo(
+    () =>
+      showBackground
+        ? projectSnapshots
+        : projectSnapshots.filter((project) => !backgroundProjectKeys.has(project.ref.key)),
+    [backgroundProjectKeys, projectSnapshots, showBackground],
+  );
+
+  const tree = useMemo(
+    () => buildProjectTree(visibleProjectSnapshots, config),
+    [visibleProjectSnapshots, config],
+  );
 
   const workspacesByProjectKey = useMemo(() => {
     const map = new Map<string, PluginWorkspaceSnapshot[]>();
@@ -1210,6 +1266,7 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
         config.workspaceProjectIdByWorkspaceId,
         projectKeyByHostAndId,
       );
+      if (ws.background && !(showBackground && backgroundProjectKeys.has(key))) continue;
       const list = map.get(key);
       if (list) {
         list.push(ws);
@@ -1218,11 +1275,23 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
       }
     }
     return map;
-  }, [config.workspaceProjectIdByWorkspaceId, projectKeyByHostAndId, workspaceSnapshots]);
+  }, [
+    backgroundProjectKeys,
+    config.workspaceProjectIdByWorkspaceId,
+    projectKeyByHostAndId,
+    showBackground,
+    workspaceSnapshots,
+  ]);
 
   const statsMap = useMemo(
-    () => computeSubtreeStats(tree, workspaceSnapshots, config.workspaceProjectIdByWorkspaceId),
-    [config.workspaceProjectIdByWorkspaceId, tree, workspaceSnapshots],
+    () =>
+      computeSubtreeStats(
+        tree,
+        workspaceSnapshots,
+        config.workspaceProjectIdByWorkspaceId,
+        showBackground,
+      ),
+    [config.workspaceProjectIdByWorkspaceId, showBackground, tree, workspaceSnapshots],
   );
 
   const focusedProjectNode = uiState.focusedProjectKey
@@ -1360,6 +1429,13 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
     }));
   }, [saveUiState]);
 
+  const handleToggleBackgroundProjects = useCallback(() => {
+    void saveUiState((curr) => ({
+      ...curr,
+      showBackgroundProjects: !curr.showBackgroundProjects,
+    }));
+  }, [saveUiState]);
+
   useEffect(() => {
     return subscribeUiCommand((cmd) => {
       switch (cmd.type) {
@@ -1372,13 +1448,16 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
         case "toggle-only-active":
           handleToggleOnlyActive();
           break;
+        case "toggle-background-projects":
+          handleToggleBackgroundProjects();
+          break;
         case "open-create-group":
           setEditingGroup(null);
           setGroupModalOpen(true);
           break;
       }
     });
-  }, [handleFocusKey, handleSelectViewMode, handleToggleOnlyActive]);
+  }, [handleFocusKey, handleSelectViewMode, handleToggleBackgroundProjects, handleToggleOnlyActive]);
 
   const handleAttachProjectId = useCallback(
     async (childProjectId: string, parentProjectId: string) => {
@@ -1801,8 +1880,9 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
   ]);
 
   const sortedFlatProjects = useMemo(
-    () => [...projectSnapshots].sort((a, b) => a.displayName.localeCompare(b.displayName)),
-    [projectSnapshots],
+    () =>
+      [...visibleProjectSnapshots].sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [visibleProjectSnapshots],
   );
 
   const topLevelProjects = useMemo(() => tree.roots.map((n) => n.project), [tree.roots]);
@@ -2037,6 +2117,30 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                   onlyActive
                     ? view.theme.colors.statusWarning
                     : view.theme.colors.foregroundMuted
+                }
+              />
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                showBackground
+                  ? t("sidebar.a11yBackgroundProjectsOn")
+                  : t("sidebar.a11yBackgroundProjectsOff")
+              }
+              accessibilityState={{ selected: showBackground }}
+              onPress={handleToggleBackgroundProjects}
+              style={{
+                padding: 4,
+                borderRadius: 4,
+                backgroundColor: showBackground ? view.theme.colors.surface2 : undefined,
+              }}
+            >
+              <Icon
+                name="Bot"
+                size={14}
+                color={
+                  showBackground ? view.theme.colors.accent : view.theme.colors.foregroundMuted
                 }
               />
             </Pressable>
@@ -2307,6 +2411,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         forceExpand={forceExpand}
                         searchQuery={searchQuery}
                         onlyActive={onlyActive}
+                        showBackground={showBackground}
+                        backgroundProjectKeys={backgroundProjectKeys}
                         statsMap={statsMap}
                         workspaceOverrides={config.workspaceProjectIdByWorkspaceId}
                         projectKeyByHostAndId={projectKeyByHostAndId}
@@ -2341,6 +2447,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         focusedKey={activeFocusKey}
                         searchQuery={searchQuery}
                         onlyActive={onlyActive}
+                        showBackground={showBackground}
+                        backgroundProjectKeys={backgroundProjectKeys}
                         statsMap={statsMap}
                         workspaceOverrides={config.workspaceProjectIdByWorkspaceId}
                         projectKeyByHostAndId={projectKeyByHostAndId}
@@ -2375,6 +2483,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                         focusedKey={activeFocusKey}
                         searchQuery={searchQuery}
                         onlyActive={onlyActive}
+                        showBackground={showBackground}
+                        backgroundProjectKeys={backgroundProjectKeys}
                         statsMap={statsMap}
                         workspaceOverrides={config.workspaceProjectIdByWorkspaceId}
                         projectKeyByHostAndId={projectKeyByHostAndId}
@@ -2408,6 +2518,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                       focusedKey={activeFocusKey}
                       searchQuery={searchQuery}
                       onlyActive={onlyActive}
+                      showBackground={showBackground}
+                      backgroundProjectKeys={backgroundProjectKeys}
                       statsMap={statsMap}
                       workspaceOverrides={config.workspaceProjectIdByWorkspaceId}
                       projectKeyByHostAndId={projectKeyByHostAndId}
@@ -2437,6 +2549,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
                       focusedKey={activeFocusKey}
                       searchQuery={searchQuery}
                       onlyActive={onlyActive}
+                      showBackground={showBackground}
+                      backgroundProjectKeys={backgroundProjectKeys}
                       statsMap={statsMap}
                       workspaceOverrides={config.workspaceProjectIdByWorkspaceId}
                       projectKeyByHostAndId={projectKeyByHostAndId}

@@ -65,6 +65,12 @@ export const TreeUiStateSchema = z.object({
   focusedProjectKey: z.string().nullable().default(null),
   onlyActiveFilter: z.boolean().default(false),
   fontScale: FontScalePresetSchema.default("default"),
+  /**
+   * Show projects whose workspaces are all background (e.g. Bots chats),
+   * together with those background workspaces. Off matches the native
+   * sidebar, which hides them.
+   */
+  showBackgroundProjects: z.boolean().default(false),
 });
 
 export type TreeUiState = z.infer<typeof TreeUiStateSchema>;
@@ -75,6 +81,7 @@ export const DEFAULT_TREE_UI_STATE: TreeUiState = {
   focusedProjectKey: null,
   onlyActiveFilter: false,
   fontScale: "default",
+  showBackgroundProjects: false,
 };
 
 export const treeUiStateSettings = defineSettings({

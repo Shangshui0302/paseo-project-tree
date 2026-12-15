@@ -228,6 +228,7 @@ export function computeSubtreeStats(
   tree: ProjectTreeResult,
   workspaces: readonly PluginWorkspaceSnapshot[],
   workspaceProjectIdByWorkspaceId: Readonly<Record<string, string>> = {},
+  includeBackground = false,
 ): Map<string, SubtreeStats> {
   const projectKeyByHostAndId = new Map<string, string>();
   for (const node of tree.nodeByKey.values()) {
@@ -237,7 +238,7 @@ export function computeSubtreeStats(
   const directByProjectKey = new Map<string, SubtreeStats>();
 
   for (const ws of workspaces) {
-    if (ws.background) continue;
+    if (ws.background && !includeBackground) continue;
     const key = resolveWorkspaceEffectiveProjectKey(
       ws,
       workspaceProjectIdByWorkspaceId,

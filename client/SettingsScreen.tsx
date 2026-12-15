@@ -69,6 +69,11 @@ export function ProjectTreeSettingsScreen({ theme, layout }: PluginSurfaceProps)
   const currentFontScale: FontScalePreset =
     uiSettings.status === "ready" ? uiSettings.values.fontScale : DEFAULT_TREE_UI_STATE.fontScale;
 
+  const currentShowBackground =
+    uiSettings.status === "ready"
+      ? uiSettings.values.showBackgroundProjects
+      : DEFAULT_TREE_UI_STATE.showBackgroundProjects;
+
   const updateValues = async (patch: Partial<typeof values>) => {
     const ok = await settings.save({ ...values, ...patch }, revision);
     if (!ok) {
@@ -80,6 +85,17 @@ export function ProjectTreeSettingsScreen({ theme, layout }: PluginSurfaceProps)
     if (uiSettings.status !== "ready") return;
     const ok = await uiSettings.save(
       { ...uiSettings.values, fontScale: nextScale },
+      uiSettings.revision,
+    );
+    if (!ok) {
+      toast.error(t("settings.saveDisplayFailed"));
+    }
+  };
+
+  const updateShowBackground = async (next: boolean) => {
+    if (uiSettings.status !== "ready") return;
+    const ok = await uiSettings.save(
+      { ...uiSettings.values, showBackgroundProjects: next },
       uiSettings.revision,
     );
     if (!ok) {
@@ -102,6 +118,15 @@ export function ProjectTreeSettingsScreen({ theme, layout }: PluginSurfaceProps)
             disabled={uiSettings.status !== "ready" || uiSettings.saving}
             onValueChange={(next) => {
               void updateFontScale(next);
+            }}
+          />
+          <SettingsSwitch
+            label={t("settings.showBackgroundProjectsLabel")}
+            hint={t("settings.showBackgroundProjectsHint")}
+            value={currentShowBackground}
+            disabled={uiSettings.status !== "ready" || uiSettings.saving}
+            onValueChange={(next) => {
+              void updateShowBackground(next);
             }}
           />
         </SettingsCard>
