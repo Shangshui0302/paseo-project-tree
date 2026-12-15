@@ -2154,20 +2154,8 @@ export function ProjectTreeSidebar(view: PluginSidebarViewProps) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("sidebar.a11ySidebarMenu")}
-              accessibilityState={{ expanded: contextMenu?.kind === "sidebar" }}
-              onPress={(e) => {
-                if (contextMenu?.kind === "sidebar") {
-                  setContextMenu(null);
-                  return;
-                }
-                openSidebarMenu(getPressAnchorPoint(e, getContainer));
-              }}
-              style={{
-                padding: 4,
-                borderRadius: 4,
-                backgroundColor:
-                  contextMenu?.kind === "sidebar" ? view.theme.colors.surface2 : undefined,
-              }}
+              onPress={(e) => openSidebarMenu(getPressAnchorPoint(e, getContainer))}
+              style={{ padding: 4, borderRadius: 4 }}
             >
               <Icon name="Ellipsis" size={14} color={view.theme.colors.foregroundMuted} />
             </Pressable>

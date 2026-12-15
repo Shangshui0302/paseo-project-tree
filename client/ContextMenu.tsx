@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
-import type { MenuAnchorPoint } from "./web";
+import { Pressable, Text, View } from "react-native";
+import { type MenuAnchorPoint, useWebMenuDismiss } from "./web";
 
 export type ContextMenuEntry =
   | {
@@ -55,24 +55,9 @@ export function FloatingContextMenu({
     }
   }, [open]);
 
-  // Escape closes the menu on desktop/web.
-  useEffect(() => {
-    if (!open || Platform.OS !== "web") return;
-    const doc = (
-      globalThis as unknown as {
-        document?: {
-          addEventListener: (type: string, listener: (event: { key?: string }) => void) => void;
-          removeEventListener: (type: string, listener: (event: { key?: string }) => void) => void;
-        };
-      }
-    ).document;
-    if (!doc) return;
-    const onKeyDown = (event: { key?: string }) => {
-      if (event.key === "Escape") onClose();
-    };
-    doc.addEventListener("keydown", onKeyDown);
-    return () => doc.removeEventListener("keydown", onKeyDown);
-  }, [onClose, open]);
+  // Normal menu dismissal on desktop/web: outside click or right-click,
+  // Escape, or losing window focus closes it.
+  const panelRef = useWebMenuDismiss({ open, onClose });
 
   if (!open || entries.length === 0) return null;
 
@@ -114,10 +99,9 @@ export function FloatingContextMenu({
         }}
       />
 
-      {/* Keeps presses inside the menu from reaching the dismiss backdrop. */}
-      <Pressable
-        accessible={false}
-        onPress={() => {}}
+      {/* Panel. Presses inside it are excluded from the outside-dismiss hook. */}
+      <View
+        ref={panelRef as never}
         style={{
           position: "absolute",
           top,
@@ -229,7 +213,7 @@ export function FloatingContextMenu({
             </Pressable>
           );
         })}
-      </Pressable>
+      </View>
     </View>
   );
 }

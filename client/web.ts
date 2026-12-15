@@ -43,6 +43,8 @@ interface WebDomEventLike {
   stopPropagation?: () => void;
   clientX?: number;
   clientY?: number;
+  key?: string;
+  target?: unknown;
 }
 
 interface WebStyleLike {
@@ -64,6 +66,16 @@ interface WebDocumentLike {
   body?: WebElementLike;
   createElement: (tag: string) => WebElementLike;
   createElementNS: (ns: string, tag: string) => WebElementLike;
+  addEventListener: (
+    type: string,
+    listener: (event: WebDomEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ) => void;
+  removeEventListener: (
+    type: string,
+    listener: (event: WebDomEventLike) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ) => void;
 }
 
 interface WebWindowLike {
@@ -208,6 +220,70 @@ export function useWebContextMenuRef(
   getContainer: () => unknown,
 ) {
   return useWebRowInteractionsRef({ onContextMenu, getContainer });
+}
+
+interface WebElementWithContains {
+  contains?: (target: unknown) => boolean;
+}
+
+export interface WebMenuDismissOptions {
+  open: boolean;
+  onClose: () => void;
+}
+
+/**
+ * Attach the returned ref to a floating menu panel to give it normal menu
+ * dismissal on desktop/web: a click or right-click anywhere outside the panel,
+ * Escape, or the window losing focus closes it. Presses inside the panel are
+ * ignored, so toggle entries can keep the menu open.
+ * Complete no-op on iOS/Android, where the in-container backdrop dismisses.
+ */
+export function useWebMenuDismiss({ open, onClose }: WebMenuDismissOptions) {
+  const panelRef = useRef<unknown>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open || Platform.OS !== "web") return;
+    const globals = getWebGlobals();
+    if (!globals) return;
+    const { doc, win } = globals;
+
+    const isInsidePanel = (target: unknown): boolean => {
+      const panel = panelRef.current as WebElementWithContains | null;
+      if (!panel || typeof panel.contains !== "function" || target == null) return false;
+      return panel.contains(target);
+    };
+
+    const handleOutsidePress = (event: WebDomEventLike) => {
+      if (isInsidePanel(event.target)) return;
+      onCloseRef.current();
+    };
+
+    const handleKeyDown = (event: WebDomEventLike) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault?.();
+      onCloseRef.current();
+    };
+
+    const handleBlur = () => {
+      onCloseRef.current();
+    };
+
+    doc.addEventListener("click", handleOutsidePress, true);
+    doc.addEventListener("contextmenu", handleOutsidePress, true);
+    doc.addEventListener("keydown", handleKeyDown, true);
+    win.addEventListener("blur", handleBlur);
+
+    return () => {
+      doc.removeEventListener("click", handleOutsidePress, true);
+      doc.removeEventListener("contextmenu", handleOutsidePress, true);
+      doc.removeEventListener("keydown", handleKeyDown, true);
+      win.removeEventListener("blur", handleBlur);
+    };
+  }, [open]);
+
+  return panelRef;
 }
 
 type HoverSvgKind = "server" | "gitBranch" | "folder" | "folderGit2";
