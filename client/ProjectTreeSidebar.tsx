@@ -332,6 +332,8 @@ function WorkspaceRow({
             numberOfLines={1}
             style={{
               color: view.theme.colors.foreground,
+              opacity: isActive ? 1 : 0.82,
+              fontWeight: isActive ? "500" : "400",
               fontSize: s(13),
               lineHeight: s(18),
             }}
@@ -343,6 +345,7 @@ function WorkspaceRow({
               numberOfLines={1}
               style={{
                 color: view.theme.colors.foregroundMuted,
+                opacity: 0.85,
                 fontSize: s(11),
                 lineHeight: s(15),
               }}
@@ -355,6 +358,7 @@ function WorkspaceRow({
           <Text
             style={{
               color: view.theme.colors.foregroundMuted,
+              opacity: 0.75,
               fontSize: s(11),
               lineHeight: s(15),
             }}
@@ -494,7 +498,7 @@ function ProjectNodeView({
             numberOfLines={1}
             style={{
               flex: 1,
-              color: view.theme.colors.foreground,
+              color: isFocused ? view.theme.colors.foreground : view.theme.colors.foregroundMuted,
               fontSize: s(13),
               fontWeight: depth === 0 ? "500" : "400",
               lineHeight: s(18),
@@ -875,7 +879,7 @@ function FlatProjectSection({
             numberOfLines={1}
             style={{
               flex: 1,
-              color: view.theme.colors.foreground,
+              color: view.theme.colors.foregroundMuted,
               fontSize: s(13),
               fontWeight: "500",
               lineHeight: s(18),
