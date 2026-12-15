@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { MenuAnchorPoint } from "./web";
 
 export type ContextMenuEntry =
@@ -55,6 +55,25 @@ export function FloatingContextMenu({
     }
   }, [open]);
 
+  // Escape closes the menu on desktop/web.
+  useEffect(() => {
+    if (!open || Platform.OS !== "web") return;
+    const doc = (
+      globalThis as unknown as {
+        document?: {
+          addEventListener: (type: string, listener: (event: { key?: string }) => void) => void;
+          removeEventListener: (type: string, listener: (event: { key?: string }) => void) => void;
+        };
+      }
+    ).document;
+    if (!doc) return;
+    const onKeyDown = (event: { key?: string }) => {
+      if (event.key === "Escape") onClose();
+    };
+    doc.addEventListener("keydown", onKeyDown);
+    return () => doc.removeEventListener("keydown", onKeyDown);
+  }, [onClose, open]);
+
   if (!open || entries.length === 0) return null;
 
   const menuWidth = Math.min(228, Math.max(184, containerSize.width - 16));
@@ -95,7 +114,10 @@ export function FloatingContextMenu({
         }}
       />
 
-      <View
+      {/* Keeps presses inside the menu from reaching the dismiss backdrop. */}
+      <Pressable
+        accessible={false}
+        onPress={() => {}}
         style={{
           position: "absolute",
           top,
@@ -207,7 +229,7 @@ export function FloatingContextMenu({
             </Pressable>
           );
         })}
-      </View>
+      </Pressable>
     </View>
   );
 }
