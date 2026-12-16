@@ -340,7 +340,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   return (
     <View
       ref={rowRef as never}
-      onLayout={drag?.onLayout}
+      onLayout={drag?.onSlotLayout}
       style={{
         minHeight: s(32),
         paddingLeft: showProjectName ? 12 : 12 + depth * 14 + 16,
@@ -497,10 +497,10 @@ const ProjectNodeView = memo(function ProjectNodeView({
   });
 
   return (
-    <View>
+    <View onLayout={drag?.onSlotLayout}>
       <View
         ref={rowRef as never}
-        onLayout={drag?.onLayout}
+        onLayout={drag?.onRowLayout}
         style={{
           minHeight: s(32),
           paddingLeft: 8 + depth * 14,
